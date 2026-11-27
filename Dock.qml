@@ -179,9 +179,30 @@ Item {
     Util.execDetached(configCmd + " seed-defaults")
   }
 
+  // Keep the taskbar clone from freezing at a pre-update bar. The dock's sync
+  // support lives in a clone of omarchy.bar; when Omarchy updates the bar (e.g.
+  // a Quickshell release drops a type the old Bar.qml referenced) the clone
+  // keeps loading its stale copy and the whole bar fails to load. `refresh-bar`
+  // rebuilds the clone from the current bar and restarts the shell once if it
+  // changed anything — but only when a clone is the active bar, so stock-bar
+  // users are left untouched. Idempotent: a current clone is a silent no-op.
+  property bool barRefreshStarted: false
+
+  function maybeRefreshBar() {
+    if (root.barRefreshStarted) return
+    var c = root.config
+    if (!Util.isPlainObject(c) || String(c.id || "") !== root.pluginId) return
+    root.barRefreshStarted = true
+    Util.execDetached(configCmd + " refresh-bar")
+  }
+
   // Fires once the entry shows up, whether via shell.shellConfig or the
-  // FileView fallback; the seedStarted guard keeps it to one attempt.
-  onConfigChanged: root.maybeSeedDefaults()
+  // FileView fallback; the seedStarted / barRefreshStarted guards keep each to
+  // one attempt.
+  onConfigChanged: {
+    root.maybeSeedDefaults()
+    root.maybeRefreshBar()
+  }
 
   FileView {
     id: dockConfigFile

@@ -830,6 +830,16 @@ refresh_clone() {
   return 0
 }
 
+# Record the stock-bar hash the clone was built from, but only touch the file
+# when it actually changes. The shell watches the plugin folder and reloads on
+# any write, so an unconditional rewrite here would loop (write -> reload ->
+# on-load refresh -> write) for a clone that is already current.
+record_source_hash() {
+  local dir=$1 hash=$2
+  [[ "$(cat "$dir/.animated-dock-source" 2>/dev/null)" == "$hash" ]] && return 0
+  printf '%s\n' "$hash" >"$dir/.animated-dock-source"
+}
+
 ensure_bar_supported() {
   local bar_id dir clone_id stock hash switched=0
   BAR_INSTALLED=0
@@ -865,7 +875,7 @@ ensure_bar_supported() {
     if [[ -f $dir/.animated-dock-generated && -f $dir/Bar.qml ]] &&
       [[ "$(sha256sum -- "$dir/Bar.qml" | awk '{print $1}')" != "$(cat "$dir/.animated-dock-generated")" ]]; then
       echo "animated-dock: taskbar clone '$bar_id' has local Bar.qml changes — not refreshing it." >&2
-      printf '%s\n' "$hash" >"$dir/.animated-dock-source"
+      record_source_hash "$dir" "$hash"
     else
       refresh_clone "$dir" "$stock" ||
         die "could not refresh the taskbar clone from $stock"
@@ -879,7 +889,7 @@ ensure_bar_supported() {
     # Already patched. Record the source hash so the next run can tell whether
     # the stock bar moved under us.
     if clone_is_omarchy_bar "$dir" && [[ -n $hash ]]; then
-      printf '%s\n' "$hash" >"$dir/.animated-dock-source"
+      record_source_hash "$dir" "$hash"
     fi
   else
     if ! patch_bar "$dir/Bar.qml"; then
@@ -893,7 +903,7 @@ ensure_bar_supported() {
     fi
     BAR_INSTALLED=1
     if clone_is_omarchy_bar "$dir" && [[ -n $hash ]]; then
-      printf '%s\n' "$hash" >"$dir/.animated-dock-source"
+      record_source_hash "$dir" "$hash"
     fi
   fi
 
@@ -1235,10 +1245,33 @@ cmd_ensure_bar() {
   fi
 }
 
+# On-load self-heal, and safe to run from a post-update hook: refresh a
+# dock-created taskbar clone from the current stock bar so it can never freeze
+# at a pre-update version. The failure this fixes: an Omarchy update replaces
+# the stock bar (e.g. Quickshell drops a type the old bar referenced), but a
+# clone only refreshes when a sync toggle is used, so an untouched clone keeps
+# loading the stale Bar.qml and the whole bar fails to load. Unlike
+# ensure-bar this never switches a stock-bar user onto a clone — it only heals
+# a clone that is already active — so it is a silent no-op for anyone not using
+# taskbar sync. Restarts the shell once if it actually rebuilt the clone;
+# idempotent, because once the clone matches the stock bar's hash it does nothing.
+cmd_refresh_bar() {
+  local bar_id
+  bar_id=$(jq -r '.bar.id // "omarchy.bar"' "$CFG" 2>/dev/null)
+  if [[ $bar_id == "omarchy.bar" ]]; then
+    return 0
+  fi
+  ensure_bar_supported
+  if ((BAR_INSTALLED)); then
+    restart_shell_after_install "Taskbar refreshed from the current Omarchy bar."
+  fi
+  return 0
+}
+
 if [[ $# -gt 0 ]]; then
   # Read-only subcommands skip the write lock; everything else is serialized.
   case $1 in
-    -h | --help | help | state | default-items) ;;
+    -h | --help | help | state | default-items | refresh-bar) ;;
     *) lock_config ;;
   esac
   case $1 in
@@ -1343,6 +1376,11 @@ if [[ $# -gt 0 ]]; then
       [[ -f $CFG ]] || die "No shell.json at $CFG"
       cmd_ensure_bar
       ;;
+    refresh-bar)
+      require jq
+      [[ -f $CFG ]] || die "No shell.json at $CFG"
+      cmd_refresh_bar
+      ;;
     seed-defaults)
       require jq
       [[ -f $CFG ]] || die "No shell.json at $CFG"
@@ -1381,6 +1419,9 @@ newest five) — and the shell hot-reloads the change on save.
                        taskbar when "Sync taskbar glow" is on)
   matchbar-glow <true|false>  sync the taskbar's glow with the dock's
   ensure-bar                 install/refresh taskbar sync support (idempotent)
+  refresh-bar                rebuild a dock taskbar clone from the current bar if
+                       Omarchy updated it; no-op for stock-bar users (on-load
+                       self-heal, also safe from a post-update hook)
   seed-defaults              seed the starter item set (Menu, files, default
                        terminal and browser); no-op once items exist
   default-items          print the starter items as JSON and change nothing

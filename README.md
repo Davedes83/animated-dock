@@ -233,8 +233,11 @@ support itself:
 
 That first run needs the one restart; from then on the toggles, sliders, and
 pickers are instant, unless the stock bar has changed — then the next sync
-change refreshes the clone and restarts once. Nothing in the built-in taskbar
-is ever edited.
+change refreshes the clone and restarts once. The dock also re-checks on load
+(`refresh-bar`), so if an Omarchy update replaced the bar while sync was on, the
+clone is rebuilt from the current bar automatically — one restart — instead of
+the frozen clone failing to load and taking the whole taskbar with it. Nothing
+in the built-in taskbar is ever edited.
 
 You can run `omarchy-dock-config ensure-bar` by hand any time to check or
 re-run the install — it is idempotent and does nothing when support is
