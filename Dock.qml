@@ -3,7 +3,7 @@ import Quickshell
 import Quickshell.Io
 import Quickshell.Wayland
 import Quickshell.Hyprland
-import qs.Commons
+import qs.Commons as Commons
 import qs.Ui
 
 // Animated Dock — a fisheye-magnifying auto-hidden dock for the Omarchy
@@ -307,10 +307,10 @@ Item {
   readonly property real borderOpacity: fraction("borderOpacity", 1.0)
   readonly property var dockBorder: flag("border", true)
     ? (root.borderOpacity < 1
-      ? withBorderOpacity(Border.surfaceSpec("popups", "border", Color.popups.border, Math.max(1, Style.space(2))), root.borderOpacity)
-      : Border.surfaceSpec("popups", "border", Color.popups.border, Math.max(1, Style.space(2))))
+      ? withBorderOpacity(Border.surfaceSpec("popups", "border", Commons.Color.popups.border, Math.max(1, Style.space(2))), root.borderOpacity)
+      : Border.surfaceSpec("popups", "border", Commons.Color.popups.border, Math.max(1, Style.space(2))))
     : Border.none()
-  readonly property var tipBorder: Border.surfaceSpec("tooltip", "border", Color.tooltip.border, Math.max(1, Style.space(1)))
+  readonly property var tipBorder: Border.surfaceSpec("tooltip", "border", Commons.Color.tooltip.border, Math.max(1, Style.space(1)))
 
   // Border glow. A halo drawn behind the card from the border's own ring, in
   // the theme's opaque popup border colour (so it survives `borderOpacity`
@@ -326,7 +326,7 @@ Item {
   readonly property real glowShift: String(config.glowFocus || "") === "bottom" ? 1
     : String(config.glowFocus || "") === "top" ? -1 : 0
   readonly property color glowColor: Border.color(
-    Border.surfaceSpec("popups", "border", Color.popups.border, Math.max(1, Style.space(2))))
+    Border.surfaceSpec("popups", "border", Commons.Color.popups.border, Math.max(1, Style.space(2))))
   // How far past the card the halo may bloom; the window reserves this much
   // room so the glow is never clipped by the surface edge.
   readonly property int glowRoom: glowEnabled ? Math.max(1, Style.space(glowRoomBase)) : 0
@@ -1014,7 +1014,7 @@ Item {
   readonly property bool matchBarCorners: flag("matchBarCorners", false)
   readonly property real iconOpacity: fraction("iconOpacity", 1.0)
 
-  readonly property color glyphColor: root.config.glyphColor === "accent" ? Color.accent : Color.popups.text
+  readonly property color glyphColor: root.config.glyphColor === "accent" ? Commons.Color.accent : Commons.Color.popups.text
 
   // Corner rounding for the card: "rounded" (theme rounding, or an explicit
   // cornerRadius px value), "square" (sharp, radius 0) or "pill" (fully
@@ -1880,7 +1880,7 @@ Item {
           radius: root.cardRadius
           // The popup surface, not the raw palette background: a theme that
           // tints its popups should tint the dock the same way.
-          color: Util.alpha(Color.popups.background, root.backgroundOpacity)
+          color: Util.alpha(Commons.Color.popups.background, root.backgroundOpacity)
           borderSpec: root.dockBorder
 
           opacity: dockWindow.shown ? 1 : 0
@@ -1934,7 +1934,7 @@ Item {
         x: root.vertical ? across : along
         y: root.vertical ? along : across
         radius: Math.min(root.cardRadius, Math.round(root.labelHeight / 2))
-        color: Util.alpha(Color.background, 0.97)
+        color: Util.alpha(Commons.Color.background, 0.97)
         borderSpec: root.tipBorder
 
         Text {
@@ -1948,7 +1948,7 @@ Item {
           // from an injected <img src=…>).
           textFormat: Text.PlainText
 
-          color: Color.tooltip.text
+          color: Commons.Color.tooltip.text
           font.family: Style.font.resolvedFamily
           font.pixelSize: Style.font.bodySmall
         }

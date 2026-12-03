@@ -1,4 +1,5 @@
 import QtQuick
+import qs.Commons as Commons
 import qs.Ui
 
 // The shell's Toggle with the one thing it deliberately leaves out: an honest
@@ -35,8 +36,8 @@ Item {
 
   property string label: ""
   property string description: ""
-  property color foreground: Color.popups.text
-  property color accent: Color.accent
+  property color foreground: Commons.Color.popups.text
+  property color accent: Commons.Color.accent
 
   implicitWidth: toggle.implicitWidth
   implicitHeight: toggle.implicitHeight

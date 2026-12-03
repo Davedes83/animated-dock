@@ -2,7 +2,7 @@ import QtQuick
 import QtQuick.Controls
 import Quickshell
 import Quickshell.Hyprland
-import qs.Commons
+import qs.Commons as Commons
 import qs.Ui
 
 // Settings popup for the dock, opened from the Omarchy Menu icon's
@@ -91,7 +91,7 @@ PopupWindow {
 
   readonly property int pad: Style.spacing.md
   readonly property int contentWidth: Style.space(300)
-  readonly property var settingsBorder: Border.surfaceSpec("popups", "border", Color.popups.border, Math.max(1, Style.space(2)))
+  readonly property var settingsBorder: Border.surfaceSpec("popups", "border", Commons.Color.popups.border, Math.max(1, Style.space(2)))
 
   // The body scrolls inside a fixed cap, so adding rows later never makes
   // the popup walk up off the screen. When the column fits the cap the box
@@ -146,7 +146,7 @@ PopupWindow {
     id: card
     anchors.fill: parent
     radius: settings.lockRadius
-    color: Util.alpha(Color.popups.background, 0.97)
+    color: Util.alpha(Commons.Color.popups.background, 0.97)
     borderSpec: settings.settingsBorder
 
     ScrollView {
@@ -173,7 +173,7 @@ PopupWindow {
             width: settings.contentWidth - Style.space(40) - Style.spacing.md
             anchors.verticalCenter: parent.verticalCenter
             text: "Dock Settings"
-            color: Color.popups.text
+            color: Commons.Color.popups.text
             font.family: Style.font.resolvedFamily
             font.pixelSize: Style.font.body
             font.bold: true
@@ -186,21 +186,21 @@ PopupWindow {
             fontSize: Style.font.body
             horizontalPadding: Style.spacing.controlPaddingX
             verticalPadding: Style.spacing.controlPaddingY
-            foreground: Color.popups.text
-            accent: Color.accent
+            foreground: Commons.Color.popups.text
+            accent: Commons.Color.accent
             onClicked: settings.close()
           }
       }
 
       PanelSeparator {
-        foreground: Color.popups.text
+        foreground: Commons.Color.popups.text
       }
 
       PanelSectionHeader {
         text: "APPEARANCE"
-        foreground: Color.popups.text
+        foreground: Commons.Color.popups.text
         fontFamily: Style.font.resolvedFamily
-        color: Color.popups.text
+        color: Commons.Color.popups.text
         fontSize: Style.font.body
       }
 
@@ -215,7 +215,7 @@ PopupWindow {
           Text {
             anchors.verticalCenter: parent.verticalCenter
             text: "Icon Size"
-            color: Color.popups.text
+            color: Commons.Color.popups.text
             font.family: Style.font.resolvedFamily
             font.pixelSize: Style.font.bodySmall
           }
@@ -223,7 +223,7 @@ PopupWindow {
           Text {
             anchors.verticalCenter: parent.verticalCenter
             text: String(Math.round(sizeSlider.liveValue)) + " px"
-            color: Util.alpha(Color.popups.text, 0.6)
+            color: Util.alpha(Commons.Color.popups.text, 0.6)
             font.family: Style.font.resolvedFamily
             font.pixelSize: Style.font.caption
           }
@@ -237,8 +237,8 @@ PopupWindow {
           step: 2
           integer: true
           value: settings.dock.num("iconSize", 44)
-          fillColor: Color.accent
-          knobColor: Color.accent
+          fillColor: Commons.Color.accent
+          knobColor: Commons.Color.accent
           onReleased: function(v) {
             settings.dock.applySetting("iconSize", String(Math.round(v)))
           }
@@ -256,7 +256,7 @@ PopupWindow {
           Text {
             anchors.verticalCenter: parent.verticalCenter
             text: "Icon magnification"
-            color: Color.popups.text
+            color: Commons.Color.popups.text
             font.family: Style.font.resolvedFamily
             font.pixelSize: Style.font.bodySmall
           }
@@ -264,7 +264,7 @@ PopupWindow {
           Text {
             anchors.verticalCenter: parent.verticalCenter
             text: String(Math.round(zoomSlider.liveValue)) + "%"
-            color: Util.alpha(Color.popups.text, 0.6)
+            color: Util.alpha(Commons.Color.popups.text, 0.6)
             font.family: Style.font.resolvedFamily
             font.pixelSize: Style.font.caption
           }
@@ -278,8 +278,8 @@ PopupWindow {
           step: 5
           integer: true
           value: Math.round(settings.dock.fraction("zoom", 0.48) * 100)
-          fillColor: Color.accent
-          knobColor: Color.accent
+          fillColor: Commons.Color.accent
+          knobColor: Commons.Color.accent
           onReleased: function(v) {
             settings.dock.applySetting("zoom", String(v / 100))
           }
@@ -291,8 +291,8 @@ PopupWindow {
         label: "Gaussian zoom"
         description: "Bell-curve falloff instead of the quadratic fishbowl."
         stored: settings.dock.flag("gaussianZoom", true)
-        foreground: Color.popups.text
-        accent: Color.accent
+        foreground: Commons.Color.popups.text
+        accent: Commons.Color.accent
         onRequestWrite: function(v) { settings.dock.applySetting("gaussianZoom", String(v)) }
       }
 
@@ -307,7 +307,7 @@ PopupWindow {
           Text {
             anchors.verticalCenter: parent.verticalCenter
             text: "Background opacity"
-            color: Color.popups.text
+            color: Commons.Color.popups.text
             font.family: Style.font.resolvedFamily
             font.pixelSize: Style.font.bodySmall
           }
@@ -315,7 +315,7 @@ PopupWindow {
           Text {
             anchors.verticalCenter: parent.verticalCenter
             text: Math.round(bgOpacitySlider.liveValue) + "%"
-            color: Util.alpha(Color.popups.text, 0.6)
+            color: Util.alpha(Commons.Color.popups.text, 0.6)
             font.family: Style.font.resolvedFamily
             font.pixelSize: Style.font.caption
           }
@@ -329,8 +329,8 @@ PopupWindow {
           step: 5
           integer: true
           value: Math.round(settings.dock.fraction("backgroundOpacity", 1.0) * 100)
-          fillColor: Color.accent
-          knobColor: Color.accent
+          fillColor: Commons.Color.accent
+          knobColor: Commons.Color.accent
           onReleased: function(v) {
             Util.execDetached(settings.dock.configCmd + " opacity " + Util.shellQuote(String(v / 100)))
           }
@@ -342,8 +342,8 @@ PopupWindow {
         label: "Background blur"
         description: "Frosted glass effect behind the dock (requires Hyprland blur)."
         stored: settings.dock.flag("blur", true)
-        foreground: Color.popups.text
-        accent: Color.accent
+        foreground: Commons.Color.popups.text
+        accent: Commons.Color.accent
         onRequestWrite: function(v) { settings.dock.applySetting("blur", String(v)) }
       }
 
@@ -354,7 +354,7 @@ PopupWindow {
         Text {
           width: settings.contentWidth
           text: "Corner Shape"
-          color: Color.popups.text
+          color: Commons.Color.popups.text
           font.family: Style.font.resolvedFamily
           font.pixelSize: Style.font.bodySmall
         }
@@ -366,9 +366,9 @@ PopupWindow {
             { value: "pill", label: "Pill" }
           ]
           value: settings.dock.cornerShape
-          foreground: Color.popups.text
-          background: Color.popups.background
-          accent: Color.accent
+          foreground: Commons.Color.popups.text
+          background: Commons.Color.popups.background
+          accent: Commons.Color.accent
           onChanged: function(v) {
             Util.execDetached(settings.dock.configCmd + " corner-shape " + Util.shellQuote(String(v)))
           }
@@ -382,7 +382,7 @@ PopupWindow {
         Text {
           width: settings.contentWidth
           text: "Position"
-          color: Color.popups.text
+          color: Commons.Color.popups.text
           font.family: Style.font.resolvedFamily
           font.pixelSize: Style.font.bodySmall
         }
@@ -395,9 +395,9 @@ PopupWindow {
             { value: "right", label: "Right" }
           ]
           value: settings.dock.edge
-          foreground: Color.popups.text
-          background: Color.popups.background
-          accent: Color.accent
+          foreground: Commons.Color.popups.text
+          background: Commons.Color.popups.background
+          accent: Commons.Color.accent
           onChanged: function(v) {
             settings.dock.applySetting("edge", JSON.stringify(String(v)))
           }
@@ -409,8 +409,8 @@ PopupWindow {
         label: "Full length"
         description: "Span the whole edge of the screen."
         stored: settings.dock.flag("fullWidth", false)
-        foreground: Color.popups.text
-        accent: Color.accent
+        foreground: Commons.Color.popups.text
+        accent: Commons.Color.accent
         onRequestWrite: function(v) { settings.dock.applySetting("fullWidth", String(v)) }
       }
 
@@ -419,8 +419,8 @@ PopupWindow {
         label: "Border"
         description: "Outline around the dock card."
         stored: settings.dock.flag("border", true)
-        foreground: Color.popups.text
-        accent: Color.accent
+        foreground: Commons.Color.popups.text
+        accent: Commons.Color.accent
         onRequestWrite: function(v) { settings.dock.applySetting("border", String(v)) }
       }
 
@@ -435,7 +435,7 @@ PopupWindow {
           Text {
             anchors.verticalCenter: parent.verticalCenter
             text: "Border opacity"
-            color: Color.popups.text
+            color: Commons.Color.popups.text
             font.family: Style.font.resolvedFamily
             font.pixelSize: Style.font.bodySmall
           }
@@ -443,7 +443,7 @@ PopupWindow {
           Text {
             anchors.verticalCenter: parent.verticalCenter
             text: Math.round(borderOpacitySlider.liveValue) + "%"
-            color: Util.alpha(Color.popups.text, 0.6)
+            color: Util.alpha(Commons.Color.popups.text, 0.6)
             font.family: Style.font.resolvedFamily
             font.pixelSize: Style.font.caption
           }
@@ -457,8 +457,8 @@ PopupWindow {
           step: 5
           integer: true
           value: Math.round(settings.dock.fraction("borderOpacity", 1.0) * 100)
-          fillColor: Color.accent
-          knobColor: Color.accent
+          fillColor: Commons.Color.accent
+          knobColor: Commons.Color.accent
           onReleased: function(v) {
             settings.dock.applySetting("borderOpacity", String(v / 100))
           }
@@ -466,14 +466,14 @@ PopupWindow {
       }
 
       PanelSeparator {
-        foreground: Color.popups.text
+        foreground: Commons.Color.popups.text
       }
 
       PanelSectionHeader {
         text: "GLOW"
-        foreground: Color.popups.text
+        foreground: Commons.Color.popups.text
         fontFamily: Style.font.resolvedFamily
-        color: Color.popups.text
+        color: Commons.Color.popups.text
         fontSize: Style.font.body
       }
 
@@ -482,8 +482,8 @@ PopupWindow {
         label: "Border glow"
         description: "Soft halo blooming out from the dock's border."
         stored: settings.dock.flag("glow", false)
-        foreground: Color.popups.text
-        accent: Color.accent
+        foreground: Commons.Color.popups.text
+        accent: Commons.Color.accent
         onRequestWrite: function(v) {
           Util.execDetached(settings.dock.configCmd + " glow " + (v ? "true" : "false"))
         }
@@ -505,7 +505,7 @@ PopupWindow {
             Text {
               anchors.verticalCenter: parent.verticalCenter
               text: "Glow strength"
-              color: Color.popups.text
+              color: Commons.Color.popups.text
               font.family: Style.font.resolvedFamily
               font.pixelSize: Style.font.bodySmall
             }
@@ -513,7 +513,7 @@ PopupWindow {
             Text {
               anchors.verticalCenter: parent.verticalCenter
               text: Math.round(glowStrengthSlider.liveValue) + "%"
-              color: Util.alpha(Color.popups.text, 0.6)
+              color: Util.alpha(Commons.Color.popups.text, 0.6)
               font.family: Style.font.resolvedFamily
               font.pixelSize: Style.font.caption
             }
@@ -527,8 +527,8 @@ PopupWindow {
             step: 5
             integer: true
             value: Math.round(settings.dock.fraction("glowAmount", 0.5) * 100)
-            fillColor: Color.accent
-            knobColor: Color.accent
+            fillColor: Commons.Color.accent
+            knobColor: Commons.Color.accent
             onReleased: function(v) {
             Util.execDetached(settings.dock.configCmd + " glow-amount " + Util.shellQuote(String(v / 100)))
           }
@@ -542,7 +542,7 @@ PopupWindow {
           Text {
             width: settings.contentWidth
             text: "Glow focus"
-            color: Color.popups.text
+            color: Commons.Color.popups.text
             font.family: Style.font.resolvedFamily
             font.pixelSize: Style.font.bodySmall
           }
@@ -557,9 +557,9 @@ PopupWindow {
               var focus = String(settings.dock.config.glowFocus || "")
               return (focus === "bottom" || focus === "top") ? focus : "full"
             }
-            foreground: Color.popups.text
-            background: Color.popups.background
-            accent: Color.accent
+            foreground: Commons.Color.popups.text
+            background: Commons.Color.popups.background
+            accent: Commons.Color.accent
             onChanged: function(v) {
               Util.execDetached(settings.dock.configCmd + " glow-focus " + Util.shellQuote(String(v)))
             }
@@ -568,14 +568,14 @@ PopupWindow {
       }
 
       PanelSeparator {
-        foreground: Color.popups.text
+        foreground: Commons.Color.popups.text
       }
 
       PanelSectionHeader {
         text: "BEHAVIOUR"
-        foreground: Color.popups.text
+        foreground: Commons.Color.popups.text
         fontFamily: Style.font.resolvedFamily
-        color: Color.popups.text
+        color: Commons.Color.popups.text
         fontSize: Style.font.body
       }
 
@@ -584,8 +584,8 @@ PopupWindow {
         label: "Auto-hide"
         description: "Slide the dock off-screen until the edge is brushed."
         stored: settings.dock.flag("autohide", true)
-        foreground: Color.popups.text
-        accent: Color.accent
+        foreground: Commons.Color.popups.text
+        accent: Commons.Color.accent
         onRequestWrite: function(v) { settings.dock.applySetting("autohide", String(v)) }
       }
 
@@ -594,20 +594,20 @@ PopupWindow {
         label: "Show icon name on hover"
         description: "Show the icon's name when hovering over it."
         stored: settings.dock.flag("tooltips", true)
-        foreground: Color.popups.text
-        accent: Color.accent
+        foreground: Commons.Color.popups.text
+        accent: Commons.Color.accent
         onRequestWrite: function(v) { settings.dock.applySetting("tooltips", String(v)) }
       }
 
       PanelSeparator {
-        foreground: Color.popups.text
+        foreground: Commons.Color.popups.text
       }
 
       PanelSectionHeader {
         text: "TASKBAR SYNC"
-        foreground: Color.popups.text
+        foreground: Commons.Color.popups.text
         fontFamily: Style.font.resolvedFamily
-        color: Color.popups.text
+        color: Commons.Color.popups.text
         fontSize: Style.font.body
       }
 
@@ -616,8 +616,8 @@ PopupWindow {
         label: "Sync taskbar opacity"
         description: "Make the taskbar's background as opaque as the dock's."
         stored: settings.dock.flag("matchBarOpacity", false)
-        foreground: Color.popups.text
-        accent: Color.accent
+        foreground: Commons.Color.popups.text
+        accent: Commons.Color.accent
         onRequestWrite: function(v) {
           Util.execDetached(settings.dock.configCmd + " matchbar-opacity " + (v ? "true" : "false"))
         }
@@ -628,8 +628,8 @@ PopupWindow {
         label: "Sync taskbar corners"
         description: "Give the taskbar the dock's corner shape (rounded, square or pill)."
         stored: settings.dock.flag("matchBarCorners", false)
-        foreground: Color.popups.text
-        accent: Color.accent
+        foreground: Commons.Color.popups.text
+        accent: Commons.Color.accent
         onRequestWrite: function(v) {
           Util.execDetached(settings.dock.configCmd + " matchbar-corners " + (v ? "true" : "false"))
         }
@@ -640,22 +640,22 @@ PopupWindow {
         label: "Sync taskbar glow"
         description: "Give the taskbar the dock's border glow."
         stored: settings.dock.flag("matchBarGlow", false)
-        foreground: Color.popups.text
-        accent: Color.accent
+        foreground: Commons.Color.popups.text
+        accent: Commons.Color.accent
         onRequestWrite: function(v) {
           Util.execDetached(settings.dock.configCmd + " matchbar-glow " + (v ? "true" : "false"))
         }
       }
 
       PanelSeparator {
-        foreground: Color.popups.text
+        foreground: Commons.Color.popups.text
       }
 
       PanelSectionHeader {
         text: "SUPPORT"
-        foreground: Color.popups.text
+        foreground: Commons.Color.popups.text
         fontFamily: Style.font.resolvedFamily
-        color: Color.popups.text
+        color: Commons.Color.popups.text
         fontSize: Style.font.body
       }
 
@@ -666,7 +666,7 @@ PopupWindow {
         Text {
           width: settings.contentWidth
           text: "Support"
-          color: Color.popups.text
+          color: Commons.Color.popups.text
           font.family: Style.font.resolvedFamily
           font.pixelSize: Style.font.bodySmall
         }
@@ -675,8 +675,8 @@ PopupWindow {
           width: settings.contentWidth
           iconText: "☕"
           text: "Support me on Ko-fi"
-          foreground: Color.popups.text
-          accent: Color.accent
+          foreground: Commons.Color.popups.text
+          accent: Commons.Color.accent
           onClicked: {
             settings.close()
             Util.execDetached("xdg-open https://ko-fi.com/davedes")
