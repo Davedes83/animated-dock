@@ -205,6 +205,67 @@ cfg glow-focus bottom >/dev/null
 check "glow-focus writes the emphasis" "bottom" "$(field '.glowFocus')"
 check "glow-focus rejects a bad focus" 1 "$(cfg_rc glow-focus sideways)"
 
+# --------------------------------------------------------------- bar safety
+# The on-load refresh is opt-in and ownership-checked: it must do nothing while
+# sync is off, and it must never rewrite a bar the dock did not create.
+echo
+echo "bar safety"
+
+# A user's own taskbar plugin: an omarchy.bar clone with no dock markers, or a
+# wholly unrelated bar. The dock must never rewrite either.
+fake_bar() {
+  local id=$1 cloned=$2
+  mkdir -p "$SANDBOX/.config/omarchy/plugins/$id"
+  printf 'import Quickshell\n// user bar\n' >"$SANDBOX/.config/omarchy/plugins/$id/Bar.qml"
+  if [[ $cloned == yes ]]; then
+    printf '{"omarchy":{"clonedFrom":"omarchy.bar"}}' \
+      >"$SANDBOX/.config/omarchy/plugins/$id/manifest.json"
+  else
+    printf '{"id":"%s"}' "$id" >"$SANDBOX/.config/omarchy/plugins/$id/manifest.json"
+  fi
+}
+barfile() { echo "$SANDBOX/.config/omarchy/plugins/$1/Bar.qml"; }
+
+# Sync off: refresh-bar is a no-op even with a non-stock bar active.
+sandbox "$BASE"
+fake_bar someone.bar no
+jq '.bar.id = "someone.bar"' <<<"$BASE" >"$(cfgfile)"
+before=$(cat "$(barfile someone.bar)")
+check "refresh-bar is a no-op with sync off" 0 "$(cfg_rc refresh-bar)"
+check "refresh-bar leaves an active bar alone with sync off" "$before" "$(cat "$(barfile someone.bar)")"
+
+# Sync on, but the active bar is the user's own unrelated bar: still untouched.
+sandbox "$BASE"
+fake_bar someone.bar no
+jq '.bar.id = "someone.bar"
+  | .plugins |= map(if .id == "animated.dock" then .matchBarOpacity = true else . end)' \
+  <<<"$BASE" >"$(cfgfile)"
+before=$(cat "$(barfile someone.bar)")
+check "refresh-bar ignores an unrelated active bar" 0 "$(cfg_rc refresh-bar)"
+check "…and does not rewrite it" "$before" "$(cat "$(barfile someone.bar)")"
+
+# Sync on, active bar is a user-made omarchy.bar clone (no dock markers): the
+# dock does not own it, so it is left alone.
+sandbox "$BASE"
+fake_bar mine.bar yes
+jq '.bar.id = "mine.bar"
+  | .plugins |= map(if .id == "animated.dock" then .matchBarGlow = true else . end)' \
+  <<<"$BASE" >"$(cfgfile)"
+before=$(cat "$(barfile mine.bar)")
+check "refresh-bar ignores a user-made omarchy.bar clone" 0 "$(cfg_rc refresh-bar)"
+check "…and does not rewrite it" "$before" "$(cat "$(barfile mine.bar)")"
+
+# ensure-bar refuses to patch a bar the dock does not own, and says why.
+sandbox "$BASE"
+fake_bar someone.bar no
+jq '.bar.id = "someone.bar"' <<<"$BASE" >"$(cfgfile)"
+before=$(cat "$(barfile someone.bar)")
+out=$(cfg ensure-bar 2>&1)
+check "ensure-bar refuses an unrelated active bar" 1 "$(cfg_rc ensure-bar)"
+check "ensure-bar leaves the unrelated bar untouched" "$before" "$(cat "$(barfile someone.bar)")"
+check "ensure-bar explains the refusal" "yes" \
+  "$(grep -q 'not an animated.dock clone' <<<"$out" && echo yes)"
+
 # ------------------------------------------------------------- read-only
 echo
 echo "read-only commands"

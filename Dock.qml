@@ -185,14 +185,28 @@ Item {
   // a Quickshell release drops a type the old Bar.qml referenced) the clone
   // keeps loading its stale copy and the whole bar fails to load. `refresh-bar`
   // rebuilds the clone from the current bar and restarts the shell once if it
-  // changed anything — but only when a clone is the active bar, so stock-bar
-  // users are left untouched. Idempotent: a current clone is a silent no-op.
+  // changed anything.
+  //
+  // Strictly opt-in: this runs only when the user has turned on at least one
+  // "Sync taskbar ..." toggle. With sync off there is no dock-managed clone to
+  // keep current, so the dock must never touch whatever bar happens to be
+  // active. The configurator re-checks the same condition (and verifies clone
+  // ownership) before it writes anything. Idempotent: a current clone is a
+  // silent no-op.
   property bool barRefreshStarted: false
+
+  function syncEnabled() {
+    var c = root.config
+    return c && (c.matchBarOpacity === true ||
+                 c.matchBarCorners === true ||
+                 c.matchBarGlow === true)
+  }
 
   function maybeRefreshBar() {
     if (root.barRefreshStarted) return
     var c = root.config
     if (!Util.isPlainObject(c) || String(c.id || "") !== root.pluginId) return
+    if (!root.syncEnabled()) return
     root.barRefreshStarted = true
     Util.execDetached(configCmd + " refresh-bar")
   }

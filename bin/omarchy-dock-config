@@ -762,9 +762,34 @@ stock_bar_dir() {
   echo "/usr/share/omarchy/shell/plugins/bar"
 }
 
-# True when the clone was made from omarchy.bar, so it is ours to refresh.
+# True when the clone was made from omarchy.bar, so it is a bar we could refresh.
 clone_is_omarchy_bar() {
   jq -e '.omarchy.clonedFrom == "omarchy.bar"' "$1/manifest.json" >/dev/null 2>&1
+}
+
+# True when the dock itself created this clone — not merely that the clone
+# descends from omarchy.bar. A clone the user made by hand (or with
+# `omarchy plugin clone omarchy.bar`) also reports
+# `.omarchy.clonedFrom == "omarchy.bar"`, but it carries none of the markers the
+# dock writes, so it is the user's own bar and must never be rewritten.
+# `.animated-dock-source` is written when the dock first patches a clone;
+# `.animated-dock-generated` replaces it once the dock has refreshed the clone.
+dock_owns_clone() {
+  local dir=$1
+  clone_is_omarchy_bar "$dir" &&
+    [[ -f $dir/.animated-dock-source || -f $dir/.animated-dock-generated ]]
+}
+
+# True when the user has explicitly opted into at least one taskbar-sync
+# setting. The on-load self-heal only runs in that case: with sync off there is
+# no dock-managed bar to keep current, so the dock must not touch whatever bar
+# happens to be active.
+sync_enabled() {
+  local op oc gl
+  op=$(jq -r "$DOCK.matchBarOpacity // false" "$CFG" 2>/dev/null)
+  oc=$(jq -r "$DOCK.matchBarCorners // false" "$CFG" 2>/dev/null)
+  gl=$(jq -r "$DOCK.matchBarGlow // false" "$CFG" 2>/dev/null)
+  [[ $op == "true" || $oc == "true" || $gl == "true" ]]
 }
 
 # Refresh the clone's bar implementation from the current stock bar. Only
@@ -862,6 +887,14 @@ ensure_bar_supported() {
   dir="$PLUGINS_DIR/$bar_id"
   [[ -f $dir/Bar.qml ]] || die "taskbar '$bar_id' has no Bar.qml at $dir"
 
+  # A non-stock active bar is only ever touched when the dock created it. Any
+  # other bar is the user's own — patching or refreshing it would rewrite an
+  # unrelated custom bar, so refuse and explain instead. A freshly cloned stock
+  # bar (switched=1) is ours by construction and is handled below.
+  if ((! switched)) && ! dock_owns_clone "$dir"; then
+    die "taskbar '$bar_id' is not an animated.dock clone — taskbar sync needs the stock bar or a dock-created clone; switch back to omarchy.bar (or re-enable a sync toggle) to use it."
+  fi
+
   stock=$(stock_bar_dir)
   hash=$(sha256sum -- "$stock/Bar.qml" 2>/dev/null | awk '{print $1}')
 
@@ -869,8 +902,9 @@ ensure_bar_supported() {
   # changed. Without this the clone freezes at its creation date and slowly
   # loses widgets and APIs as Omarchy updates the bar. A clone whose Bar.qml
   # no longer matches the generated-hash marker has been edited by hand, so it
-  # is left alone rather than overwritten.
-  if clone_is_omarchy_bar "$dir" && [[ -n $hash ]] &&
+  # is left alone rather than overwritten. Only a clone the dock owns is ever
+  # refreshed — a user's own bar is never rewritten here.
+  if dock_owns_clone "$dir" && [[ -n $hash ]] &&
     [[ "$(cat "$dir/.animated-dock-source" 2>/dev/null)" != "$hash" ]]; then
     if [[ -f $dir/.animated-dock-generated && -f $dir/Bar.qml ]] &&
       [[ "$(sha256sum -- "$dir/Bar.qml" | awk '{print $1}')" != "$(cat "$dir/.animated-dock-generated")" ]]; then
@@ -1250,17 +1284,27 @@ cmd_ensure_bar() {
 # at a pre-update version. The failure this fixes: an Omarchy update replaces
 # the stock bar (e.g. Quickshell drops a type the old bar referenced), but a
 # clone only refreshes when a sync toggle is used, so an untouched clone keeps
-# loading the stale Bar.qml and the whole bar fails to load. Unlike
-# ensure-bar this never switches a stock-bar user onto a clone — it only heals
-# a clone that is already active — so it is a silent no-op for anyone not using
-# taskbar sync. Restarts the shell once if it actually rebuilt the clone;
-# idempotent, because once the clone matches the stock bar's hash it does nothing.
+# loading the stale Bar.qml and the whole bar fails to load.
+#
+# Strictly opt-in and ownership-checked, so it is a silent no-op for everyone
+# else: it does nothing unless a "Sync taskbar ..." toggle is on, and it only
+# ever touches a clone the dock itself created. A stock bar, or any other
+# custom bar the user is running, is never rewritten. Restarts the shell once
+# if it actually rebuilt the clone; idempotent, because once the clone matches
+# the stock bar's hash it does nothing.
 cmd_refresh_bar() {
   local bar_id
   bar_id=$(jq -r '.bar.id // "omarchy.bar"' "$CFG" 2>/dev/null)
-  if [[ $bar_id == "omarchy.bar" ]]; then
-    return 0
-  fi
+
+  # No sync toggle on -> no dock-managed bar to heal. Leave the active bar be.
+  sync_enabled || return 0
+
+  # Stock bar -> nothing to refresh.
+  [[ $bar_id == "omarchy.bar" ]] && return 0
+
+  # Only heal a clone the dock created; a user's own bar is left untouched.
+  dock_owns_clone "$PLUGINS_DIR/$bar_id" || return 0
+
   ensure_bar_supported
   if ((BAR_INSTALLED)); then
     restart_shell_after_install "Taskbar refreshed from the current Omarchy bar."
@@ -1270,8 +1314,10 @@ cmd_refresh_bar() {
 
 if [[ $# -gt 0 ]]; then
   # Read-only subcommands skip the write lock; everything else is serialized.
+  # `refresh-bar` can rebuild a clone and restart the shell, so it takes the
+  # lock like every other writer.
   case $1 in
-    -h | --help | help | state | default-items | refresh-bar) ;;
+    -h | --help | help | state | default-items) ;;
     *) lock_config ;;
   esac
   case $1 in
