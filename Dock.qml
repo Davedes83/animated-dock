@@ -1027,6 +1027,10 @@ Item {
   // shell.json). The shape picker's `corner-shape` subcommand applies both in
   // one atomic write. Same user-driven only pattern as matchBarOpacity.
   readonly property bool matchBarCorners: flag("matchBarCorners", false)
+  // One-time acknowledgement that the dock may install/refresh its taskbar
+  // clone. The settings popup requires this before the first "Sync taskbar ..."
+  // toggle takes effect; the configurator refuses to touch any bar without it.
+  readonly property bool barSyncConsent: flag("barSyncConsent", false)
   readonly property real iconOpacity: fraction("iconOpacity", 1.0)
 
   readonly property color glyphColor: root.config.glyphColor === "accent" ? Commons.Color.accent : Commons.Color.popups.text

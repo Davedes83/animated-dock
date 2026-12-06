@@ -25,7 +25,7 @@ DOCK='(.plugins[] | select(.id=="animated.dock"))'
 # is the only place the dock's settings live and which the whole shell reads.
 # The --help output prints this same list with descriptions, so the two cannot drift.
 KNOWN_KEYS=(
-  align animation autohide backgroundOpacity border borderOpacity blur cornerRadius
+  align animation autohide backgroundOpacity barSyncConsent border borderOpacity blur cornerRadius
   cornerShape dodge edge edgeGap fullWidth gaussianZoom glyphColor glyphScale
   hideDelay hotspotFullWidth hotspotHeight iconOpacity iconSize labels magnify
   matchBarCorners matchBarGlow matchBarOpacity monochrome padding pressure
@@ -39,6 +39,7 @@ declare -A KEY_DESC=(
   [animation]="Animation duration in ms (0 = instant)"
   [autohide]="Auto-hide the dock when not hovered"
   [backgroundOpacity]="Dock background opacity (0-1 or percentage)"
+  [barSyncConsent]="Acknowledged the one-time taskbar-clone install"
   [border]="Show border around the dock card"
   [borderOpacity]="Border opacity (0-1 or percentage)"
   [blur]="Enable background blur (frosted glass effect)"
@@ -792,6 +793,23 @@ sync_enabled() {
   [[ $op == "true" || $oc == "true" || $gl == "true" ]]
 }
 
+# True when the user has confirmed the one-time taskbar install (barSyncConsent
+# in the dock entry). ensure_bar_supported() refuses to create, take over or
+# patch a bar until this is set, so flipping a "Sync taskbar ..." toggle the
+# first time — or running the installer by hand — is the only way the dock ever
+# touches a bar. A clone the dock already owns is grandfathered in, so upgrading
+# from an older version never re-prompts.
+bar_sync_consent() {
+  [[ "$(jq -r "$DOCK.barSyncConsent // false" "$CFG" 2>/dev/null)" == "true" ]]
+}
+
+# Record the one-time taskbar-install consent in the dock entry. Called only
+# after the user has explicitly opted in — confirming the first "Sync taskbar ..."
+# toggle, or running `ensure-bar` / `consent-bar` by hand.
+record_bar_consent() {
+  apply_bar '(.plugins[] | select(.id=="animated.dock")).barSyncConsent = true' >/dev/null
+}
+
 # Refresh the clone's bar implementation from the current stock bar. Only
 # Bar.qml and BarModel.js are touched — widgets/, indicators/, the manifest and
 # anything else the user may have customised are left alone. The new files are
@@ -870,6 +888,19 @@ ensure_bar_supported() {
   BAR_INSTALLED=0
   bar_id=$(jq -r '.bar.id // "omarchy.bar"' "$CFG" 2>/dev/null)
   clone_id="${USER:-$(id -un)}.bar"
+
+  # Explicit opt-in: never create, take over, switch to or patch a bar until the
+  # user has confirmed the one-time taskbar install. The only exception is a
+  # clone the dock already owns (an upgrade from an older version), which keeps
+  # working without a re-prompt. cmd_matchbar_* records barSyncConsent (after
+  # the user confirms) before it ever calls in here.
+  if ! bar_sync_consent; then
+    if [[ $bar_id != "omarchy.bar" ]] && dock_owns_clone "$PLUGINS_DIR/$bar_id"; then
+      : # a clone the dock already owns: grandfathered, no re-prompt
+    else
+      die "taskbar sync needs your OK first — turn on a \"Sync taskbar ...\" toggle and confirm, or run: omarchy-dock-config consent-bar"
+    fi
+  fi
 
   # Stock bar -> work on plugins/<user>.bar. Bring the shipped CLI in when the
   # clone does not exist yet; it creates the clone (and enables it, which is
@@ -971,6 +1002,7 @@ cmd_matchbar_opacity() {
   if [[ -z $current || $current == "null" ]]; then current=1.0; fi
 
   if [[ $on == "true" ]]; then
+    record_bar_consent
     ensure_bar_supported
     apply_bar \
       '(.bar.backgroundOpacity = $o) | (.plugins[] | select(.id=="animated.dock")).matchBarOpacity = true' \
@@ -1046,6 +1078,7 @@ cmd_matchbar_corners() {
     die "usage: omarchy-dock-config matchbar-corners <true|false>"
 
   if [[ $on == "true" ]]; then
+    record_bar_consent
     ensure_bar_supported
     local shape radius radius_js
     shape=$(jq -r "$DOCK.cornerShape // \"rounded\"" "$CFG" 2>/dev/null)
@@ -1158,6 +1191,7 @@ cmd_matchbar_glow() {
     die "usage: omarchy-dock-config matchbar-glow <true|false>"
 
   if [[ $on == "true" ]]; then
+    record_bar_consent
     ensure_bar_supported
     local glow amt focus
     glow=$(jq -r "$DOCK.glow // false" "$CFG" 2>/dev/null)
@@ -1268,7 +1302,9 @@ cmd_glow_focus() {
 
 # Make sure the active taskbar understands bar.backgroundOpacity and restart
 # when it was just enabled. Idempotent; touches nothing when support is there.
+# Running this by hand is itself explicit consent, so it records barSyncConsent.
 cmd_ensure_bar() {
+  record_bar_consent
   ensure_bar_supported
   local bar_id
   bar_id=$(jq -r '.bar.id // "omarchy.bar"' "$CFG")
@@ -1277,6 +1313,14 @@ cmd_ensure_bar() {
   else
     echo "ensure-bar: taskbar '$bar_id' already supports backgroundOpacity, corners and glow — nothing to do."
   fi
+}
+
+# Record the one-time taskbar-install consent without touching any bar. This is
+# what the settings popup calls after the user confirms the first "Sync taskbar
+# ..." toggle, and what `ensure-bar` / `consent-bar` use by hand.
+cmd_consent_bar() {
+  record_bar_consent
+  echo "consent-bar: taskbar sync enabled — the dock may now install or refresh its taskbar clone."
 }
 
 # On-load self-heal, and safe to run from a post-update hook: refresh a
@@ -1422,6 +1466,11 @@ if [[ $# -gt 0 ]]; then
       [[ -f $CFG ]] || die "No shell.json at $CFG"
       cmd_ensure_bar
       ;;
+    consent-bar)
+      require jq
+      [[ -f $CFG ]] || die "No shell.json at $CFG"
+      cmd_consent_bar
+      ;;
     refresh-bar)
       require jq
       [[ -f $CFG ]] || die "No shell.json at $CFG"
@@ -1464,6 +1513,8 @@ newest five) — and the shell hot-reloads the change on save.
   glow-focus <full|top|bottom>  set the dock's glow emphasis (also mirrors the
                        taskbar when "Sync taskbar glow" is on)
   matchbar-glow <true|false>  sync the taskbar's glow with the dock's
+  consent-bar                record the one-time OK to install/refresh the taskbar
+                       clone (the settings popup does this after you confirm)
   ensure-bar                 install/refresh taskbar sync support (idempotent)
   refresh-bar                rebuild a dock taskbar clone from the current bar if
                        Omarchy updated it; no-op for stock-bar users (on-load
@@ -1475,11 +1526,14 @@ newest five) — and the shell hot-reloads the change on save.
 
 The first time any sync setting runs, ensure-bar installs the small taskbar
 support the dock needs (backgroundOpacity + corner shape + border glow) and
-restarts the shell once; after that all these commands are instant. The bar's
-Bar.qml is only touched when it is a dock-created clone (stock omarchy.bar is
-first cloned into your plugins, exactly like `omarchy plugin clone`); that
-clone is refreshed from the current stock bar whenever Omarchy updates the
-bar, so it never freezes at an old bar version.
+restarts the shell once; after that all these commands are instant. Nothing is
+touched until you opt in: the first "Sync taskbar ..." toggle asks for
+confirmation (or run `consent-bar` by hand), which records barSyncConsent. The
+bar's Bar.qml is only touched when it is a dock-created clone (stock omarchy.bar
+is first cloned into your plugins, exactly like `omarchy plugin clone`); that
+clone is refreshed from the current stock bar whenever Omarchy updates the bar,
+so it never freezes at an old bar version. Any other active custom bar is left
+alone.
 
 Settable keys (printed from the same list `set` validates against, so the
 two cannot drift). "null" removes one, and the plugin's built-in default

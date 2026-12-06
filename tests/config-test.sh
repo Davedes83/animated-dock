@@ -266,6 +266,39 @@ check "ensure-bar leaves the unrelated bar untouched" "$before" "$(cat "$(barfil
 check "ensure-bar explains the refusal" "yes" \
   "$(grep -q 'not an animated.dock clone' <<<"$out" && echo yes)"
 
+# --------------------------------------------------------------- bar consent
+# Nothing may touch a bar until the user opts in. consent-bar records that
+# one-time OK (barSyncConsent) and changes nothing else.
+echo
+echo "bar consent"
+
+sandbox "$BASE"
+check "consent-bar records the opt-in" 0 "$(cfg_rc consent-bar)"
+check "…sets barSyncConsent" "true" "$(field '.barSyncConsent')"
+check "…changes nothing but barSyncConsent" \
+  "$(jq -cS '(.plugins[] | select(.id=="animated.dock")) |= del(.barSyncConsent)' <<<"$BASE_CANON")" \
+  "$(whole | jq -cS '(.plugins[] | select(.id=="animated.dock")) |= del(.barSyncConsent)')"
+
+# consent-bar is idempotent: a second run changes nothing.
+sandbox "$BASE"
+cfg consent-bar >/dev/null 2>&1
+once=$(whole)
+cfg consent-bar >/dev/null 2>&1
+check "consent-bar is idempotent" "$once" "$(whole)"
+
+# The gate: with no consent and a non-stock active bar, the internal installer
+# refuses. bar-opacity reaches the installer directly (it is the slider push),
+# so with consent cleared it must refuse and point at the opt-in.
+sandbox "$BASE"
+fake_bar someone.bar no
+jq '.bar.id = "someone.bar"' <<<"$BASE" >"$(cfgfile)"
+before=$(cat "$(barfile someone.bar)")
+out=$(cfg bar-opacity 0.5 2>&1)
+check "no consent + unrelated bar is refused" 1 "$(cfg_rc bar-opacity 0.5)"
+check "…and says to opt in first" "yes" \
+  "$(grep -q 'needs your OK first' <<<"$out" && echo yes)"
+check "…and leaves the bar untouched" "$before" "$(cat "$(barfile someone.bar)")"
+
 # ------------------------------------------------------------- read-only
 echo
 echo "read-only commands"

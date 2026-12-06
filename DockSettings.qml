@@ -55,6 +55,40 @@ PopupWindow {
     settings.dock.holdForPopup()
   }
 
+  // ---- Taskbar-sync consent prompt --------------------------------------
+  // The first time a "Sync taskbar ..." toggle is turned on, the dock must not
+  // touch the taskbar until the user explicitly agrees: taskbar sync installs
+  // (or refreshes) a clone of the stock bar and restarts the shell. We hold the
+  // request here and show a confirmation; only Yes runs it. The configurator
+  // records barSyncConsent itself as part of that first write, so declining
+  // leaves everything untouched.
+  property bool barSyncPrompt: false
+  property var barSyncPending: null   // { cmd: string, value: string, toggle: DockToggle }
+
+  function requestBarSync(cmd, value, toggle) {
+    if (value === "true" && !settings.dock.barSyncConsent) {
+      settings.barSyncPending = { cmd: cmd, value: value, toggle: toggle }
+      settings.barSyncPrompt = true
+      return
+    }
+    Util.execDetached(settings.dock.configCmd + " " + cmd + " " + value)
+  }
+
+  function confirmBarSync() {
+    var p = settings.barSyncPending
+    settings.barSyncPrompt = false
+    settings.barSyncPending = null
+    if (!p) return
+    Util.execDetached(settings.dock.configCmd + " " + p.cmd + " " + p.value)
+  }
+
+  function cancelBarSync() {
+    var p = settings.barSyncPending
+    settings.barSyncPrompt = false
+    settings.barSyncPending = null
+    if (p && p.toggle) p.toggle.reset()
+  }
+
   function anchorWindowScreenName() {
     var target = settings.anchorCell
     var window = target ? target.QsWindow.window : null
@@ -687,5 +721,66 @@ PopupWindow {
 
     }
   }
+
+    // Confirmation overlay for the one-time taskbar-sync install. Shown above
+    // the scrolling body when the user first turns on a "Sync taskbar ..."
+    // toggle; Yes runs the pending command (which records consent), No snaps
+    // the toggle back. `visible: false` when closed, so it never blocks wheel
+    // events on the ScrollView underneath.
+    Rectangle {
+      id: barSyncOverlay
+      anchors.fill: parent
+      visible: settings.barSyncPrompt
+      enabled: settings.barSyncPrompt
+      color: Util.alpha(Commons.Color.popups.background, 0.97)
+      radius: settings.lockRadius
+
+      Column {
+        anchors.centerIn: parent
+        width: settings.contentWidth - Style.space(40)
+        spacing: Style.spacing.md
+
+        Text {
+          width: parent.width
+          text: "Enable taskbar sync?"
+          color: Commons.Color.popups.text
+          font.family: Style.font.resolvedFamily
+          font.pixelSize: Style.font.body
+          font.bold: true
+          wrapMode: Text.WordWrap
+        }
+
+        Text {
+          width: parent.width
+          text: "This installs (or refreshes) a copy of the Omarchy bar in your plugins and restarts the shell once so the taskbar can follow the dock. Your own bars are never touched."
+          color: Commons.Color.popups.text
+          font.family: Style.font.resolvedFamily
+          font.pixelSize: Style.font.bodySmall
+          wrapMode: Text.WordWrap
+        }
+
+        Row {
+          width: parent.width
+          spacing: Style.spacing.md
+
+          Button {
+            width: (parent.width - Style.spacing.md) / 2
+            text: "Cancel"
+            foreground: Commons.Color.popups.text
+            accent: Commons.Color.accent
+            onClicked: settings.cancelBarSync()
+          }
+
+          Button {
+            width: (parent.width - Style.spacing.md) / 2
+            text: "Enable"
+            foreground: Commons.Color.popups.text
+            accent: Commons.Color.accent
+            onClicked: settings.confirmBarSync()
+          }
+        }
+      }
+    }
+
 }
 }

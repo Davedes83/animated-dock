@@ -45,6 +45,11 @@ Item {
 
   onStoredChanged: root.flips = 0
 
+  // Drop any optimistic flips without waiting for the config to catch up. Used
+  // when a write is cancelled (e.g. the taskbar-sync confirmation is declined),
+  // so the switch snaps back to the stored value instead of lying.
+  function reset() { root.flips = 0 }
+
   Toggle {
     id: toggle
     anchors.fill: parent
