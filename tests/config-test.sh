@@ -299,6 +299,22 @@ check "…and says to opt in first" "yes" \
   "$(grep -q 'needs your OK first' <<<"$out" && echo yes)"
 check "…and leaves the bar untouched" "$before" "$(cat "$(barfile someone.bar)")"
 
+# HANCORE-linux: stock bar active + a pre-existing user-owned clone + consent
+# on must still be refused — the dock may not take over a clone it did not
+# create just because the stock bar happens to be active. The code switches to
+# plugins/<user>.bar (= $clone_id), so that is the clone that must be checked.
+sandbox "$BASE"
+clone_id="${USER:-$(id -un)}.bar"
+fake_bar "$clone_id" yes
+jq '.bar.id = "omarchy.bar"
+  | .plugins |= map(if .id == "animated.dock" then .barSyncConsent = true else . end)' \
+  <<<"$BASE" >"$(cfgfile)"
+before=$(cat "$(barfile "$clone_id")")
+check "stock bar + pre-existing user-owned clone is refused" 1 "$(cfg_rc ensure-bar)"
+check "…and leaves the pre-existing clone untouched" "$before" "$(cat "$(barfile "$clone_id")")"
+check "…and explains it is not dock-owned" "yes" \
+  "$(grep -q 'not an animated.dock clone' <<<"$(cfg ensure-bar 2>&1)" && echo yes)"
+
 # ------------------------------------------------------------- read-only
 echo
 echo "read-only commands"

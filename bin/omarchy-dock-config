@@ -884,7 +884,7 @@ record_source_hash() {
 }
 
 ensure_bar_supported() {
-  local bar_id dir clone_id stock hash switched=0
+  local bar_id dir clone_id stock hash switched=0 clone_created=0
   BAR_INSTALLED=0
   bar_id=$(jq -r '.bar.id // "omarchy.bar"' "$CFG" 2>/dev/null)
   clone_id="${USER:-$(id -un)}.bar"
@@ -904,7 +904,8 @@ ensure_bar_supported() {
 
   # Stock bar -> work on plugins/<user>.bar. Bring the shipped CLI in when the
   # clone does not exist yet; it creates the clone (and enables it, which is
-  # the switch we want anyway).
+  # the switch we want anyway). A clone created here is ours by construction;
+  # a pre-existing clone must prove it is dock-owned before we touch it.
   if [[ $bar_id == "omarchy.bar" ]]; then
     bar_id=$clone_id
     switched=1
@@ -912,17 +913,18 @@ ensure_bar_supported() {
       require "$OMARCHY_BIN"
       "$OMARCHY_BIN" plugin clone omarchy.bar >/dev/null 2>&1 ||
         die "could not clone the taskbar; run manually: omarchy plugin clone omarchy.bar"
+      clone_created=1
     fi
   fi
 
   dir="$PLUGINS_DIR/$bar_id"
   [[ -f $dir/Bar.qml ]] || die "taskbar '$bar_id' has no Bar.qml at $dir"
 
-  # A non-stock active bar is only ever touched when the dock created it. Any
-  # other bar is the user's own — patching or refreshing it would rewrite an
-  # unrelated custom bar, so refuse and explain instead. A freshly cloned stock
-  # bar (switched=1) is ours by construction and is handled below.
-  if ((! switched)) && ! dock_owns_clone "$dir"; then
+  # A clone the dock just created is ours by construction. Any pre-existing
+  # clone must carry the dock's markers (.animated-dock-source /
+  # .animated-dock-generated) before we patch or switch to it — otherwise we'd
+  # rewrite an unrelated custom bar the user made themselves.
+  if ((! clone_created)) && ! dock_owns_clone "$dir"; then
     die "taskbar '$bar_id' is not an animated.dock clone — taskbar sync needs the stock bar or a dock-created clone; switch back to omarchy.bar (or re-enable a sync toggle) to use it."
   fi
 
