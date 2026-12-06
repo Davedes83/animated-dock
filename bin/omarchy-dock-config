@@ -924,7 +924,7 @@ ensure_bar_supported() {
   # clone must carry the dock's markers (.animated-dock-source /
   # .animated-dock-generated) before we patch or switch to it — otherwise we'd
   # rewrite an unrelated custom bar the user made themselves.
-  if ((! clone_created)) && ! dock_owns_clone "$dir"; then
+  if ((clone_created == 0)) && ! dock_owns_clone "$dir"; then
     die "taskbar '$bar_id' is not an animated.dock clone — taskbar sync needs the stock bar or a dock-created clone; switch back to omarchy.bar (or re-enable a sync toggle) to use it."
   fi
 
