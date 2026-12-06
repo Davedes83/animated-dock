@@ -647,6 +647,7 @@ PopupWindow {
       }
 
       DockToggle {
+        id: opacitySyncToggle
         width: settings.contentWidth
         label: "Sync taskbar opacity"
         description: "Make the taskbar's background as opaque as the dock's."
@@ -654,11 +655,12 @@ PopupWindow {
         foreground: Commons.Color.popups.text
         accent: Commons.Color.accent
         onRequestWrite: function(v) {
-          Util.execDetached(settings.dock.configCmd + " matchbar-opacity " + (v ? "true" : "false"))
+          settings.requestBarSync("matchbar-opacity", v ? "true" : "false", opacitySyncToggle)
         }
       }
 
       DockToggle {
+        id: cornersSyncToggle
         width: settings.contentWidth
         label: "Sync taskbar corners"
         description: "Give the taskbar the dock's corner shape (rounded, square or pill)."
@@ -666,11 +668,12 @@ PopupWindow {
         foreground: Commons.Color.popups.text
         accent: Commons.Color.accent
         onRequestWrite: function(v) {
-          Util.execDetached(settings.dock.configCmd + " matchbar-corners " + (v ? "true" : "false"))
+          settings.requestBarSync("matchbar-corners", v ? "true" : "false", cornersSyncToggle)
         }
       }
 
       DockToggle {
+        id: glowSyncToggle
         width: settings.contentWidth
         label: "Sync taskbar glow"
         description: "Give the taskbar the dock's border glow."
@@ -678,7 +681,7 @@ PopupWindow {
         foreground: Commons.Color.popups.text
         accent: Commons.Color.accent
         onRequestWrite: function(v) {
-          Util.execDetached(settings.dock.configCmd + " matchbar-glow " + (v ? "true" : "false"))
+          settings.requestBarSync("matchbar-glow", v ? "true" : "false", glowSyncToggle)
         }
       }
 
