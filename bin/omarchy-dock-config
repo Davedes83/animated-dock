@@ -931,10 +931,20 @@ refresh_clone() {
 # when it actually changes. The shell watches the plugin folder and reloads on
 # any write, so an unconditional rewrite here would loop (write -> reload ->
 # on-load refresh -> write) for a clone that is already current.
+# Uses atomic mktemp+mv (no symlink follow) to prevent redirect attacks.
 record_source_hash() {
   local dir=$1 hash=$2
   [[ "$(cat "$dir/.animated-dock-source" 2>/dev/null)" == "$hash" ]] && return 0
-  printf '%s\n' "$hash" >"$dir/.animated-dock-source"
+  local source_tmp
+  source_tmp=$(mktemp "$dir/.animated-dock-source.XXXXXX") || return 1
+  printf '%s\n' "$hash" >"$source_tmp" || {
+    rm -f -- "$source_tmp"
+    return 1
+  }
+  mv -f -- "$source_tmp" "$dir/.animated-dock-source" || {
+    rm -f -- "$source_tmp"
+    return 1
+  }
 }
 
 ensure_bar_supported() {
