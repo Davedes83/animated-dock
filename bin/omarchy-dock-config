@@ -883,13 +883,47 @@ refresh_clone() {
     }
   fi
 
-  # Clean up backups on success
+  # Check for local edits on BarModel.js before deciding to delete its backup.
+  # If the user edited BarModel.js, retain the backup so changes are recoverable.
+  local keep_model_backup=0
+  if [[ -f $bar_model_backup && -f $dir/BarModel.js ]]; then
+    local model_hash model_backup_hash
+    model_hash=$(sha256sum -- "$dir/BarModel.js" 2>/dev/null | awk '{print $1}')
+    model_backup_hash=$(sha256sum -- "$bar_model_backup" 2>/dev/null | awk '{print $1}')
+    [[ -n $model_hash && -n $model_backup_hash && $model_hash != $model_backup_hash ]] && keep_model_backup=1
+  fi
+
+  # Clean up Bar.qml backup on success (local edits were already checked before mv)
   [[ -f $bar_qml_backup ]] && rm -f -- "$bar_qml_backup"
-  [[ -f $bar_model_backup ]] && rm -f -- "$bar_model_backup"
+  # Clean up BarModel.js backup only if no local edits detected
+  [[ -f $bar_model_backup && $keep_model_backup -eq 0 ]] && rm -f -- "$bar_model_backup"
 
   rm -rf -- "$stage"
-  sha256sum -- "$dir/Bar.qml" | awk '{print $1}' >"$dir/.animated-dock-generated"
-  rm -f -- "$dir/.animated-dock-source"
+
+  # Atomic write for .animated-dock-generated (no symlink follow)
+  local generated_tmp
+  generated_tmp=$(mktemp "$dir/.animated-dock-generated.XXXXXX") || return 1
+  sha256sum -- "$dir/Bar.qml" | awk '{print $1}' >"$generated_tmp" || {
+    rm -f -- "$generated_tmp"
+    return 1
+  }
+  mv -f -- "$generated_tmp" "$dir/.animated-dock-generated" || {
+    rm -f -- "$generated_tmp"
+    return 1
+  }
+
+  # Atomic write for .animated-dock-source (no symlink follow)
+  local source_tmp
+  source_tmp=$(mktemp "$dir/.animated-dock-source.XXXXXX") || return 1
+  printf '%s\n' "$hash" >"$source_tmp" || {
+    rm -f -- "$source_tmp"
+    return 1
+  }
+  mv -f -- "$source_tmp" "$dir/.animated-dock-source" || {
+    rm -f -- "$source_tmp"
+    return 1
+  }
+
   return 0
 }
 
