@@ -838,34 +838,54 @@ refresh_clone() {
   }
   rm -f -- "$stage/Bar.qml.bak"
 
-  ts=$(date +%Y%m%d-%H%M%S)
+  # Create unpredictable backup names inside the verified clone directory
+  # using mktemp (O_EXCL, 0600) to prevent symlink attacks.
+  local bar_qml_backup="" bar_model_backup=""
   if [[ -f $dir/Bar.qml ]]; then
-    cp -p -- "$dir/Bar.qml" "$dir/Bar.qml.pre-animated-dock-refresh.$ts" || {
+    bar_qml_backup=$(mktemp "$dir/Bar.qml.pre-animated-dock-refresh.XXXXXX") || {
       rm -rf -- "$stage"
+      return 1
+    }
+    cp -p -- "$dir/Bar.qml" "$bar_qml_backup" || {
+      rm -rf -- "$stage"
+      [[ -f $bar_qml_backup ]] && rm -f -- "$bar_qml_backup"
       return 1
     }
   fi
   if [[ -f $dir/BarModel.js ]]; then
-    cp -p -- "$dir/BarModel.js" "$dir/BarModel.js.pre-animated-dock-refresh.$ts" || {
+    bar_model_backup=$(mktemp "$dir/BarModel.js.pre-animated-dock-refresh.XXXXXX") || {
+      rm -rf -- "$stage"
+      [[ -f $bar_qml_backup ]] && rm -f -- "$bar_qml_backup"
+      return 1
+    }
+    cp -p -- "$dir/BarModel.js" "$bar_model_backup" || {
+      rm -rf -- "$stage"
+      [[ -f $bar_qml_backup ]] && rm -f -- "$bar_qml_backup"
+      [[ -f $bar_model_backup ]] && rm -f -- "$bar_model_backup"
+      return 1
+    }
+  fi
+
+  # Both renames stay on the clone's own filesystem, so each is atomic.
+  # If the second one fails, put both back from their mktemp backups.
+  mv -f -- "$stage/Bar.qml" "$dir/Bar.qml" || {
+    rm -rf -- "$stage"
+    [[ -f $bar_qml_backup ]] && mv -f -- "$bar_qml_backup" "$dir/Bar.qml"
+    [[ -f $bar_model_backup ]] && mv -f -- "$bar_model_backup" "$dir/BarModel.js"
+    return 1
+  }
+  if [[ -f $stage/BarModel.js ]]; then
+    mv -f -- "$stage/BarModel.js" "$dir/BarModel.js" || {
+      [[ -f $bar_qml_backup ]] && mv -f -- "$bar_qml_backup" "$dir/Bar.qml"
+      [[ -f $bar_model_backup ]] && mv -f -- "$bar_model_backup" "$dir/BarModel.js"
       rm -rf -- "$stage"
       return 1
     }
   fi
 
-  # Both renames stay on the clone's own filesystem, so each is atomic. If the
-  # second one fails, put the first back from the backup just taken.
-  mv -f -- "$stage/Bar.qml" "$dir/Bar.qml" || {
-    rm -rf -- "$stage"
-    return 1
-  }
-  if [[ -f $stage/BarModel.js ]]; then
-    mv -f -- "$stage/BarModel.js" "$dir/BarModel.js" || {
-      [[ -f $dir/Bar.qml.pre-animated-dock-refresh.$ts ]] &&
-        mv -f -- "$dir/Bar.qml.pre-animated-dock-refresh.$ts" "$dir/Bar.qml"
-      rm -rf -- "$stage"
-      return 1
-    }
-  fi
+  # Clean up backups on success
+  [[ -f $bar_qml_backup ]] && rm -f -- "$bar_qml_backup"
+  [[ -f $bar_model_backup ]] && rm -f -- "$bar_model_backup"
 
   rm -rf -- "$stage"
   sha256sum -- "$dir/Bar.qml" | awk '{print $1}' >"$dir/.animated-dock-generated"
