@@ -1,6 +1,6 @@
 <a href='https://ko-fi.com/O3N726LJT4' target='_blank'><img height='36' style='border:0px;height:36px;' src='https://storage.ko-fi.com/cdn/kofi5.png?v=6' border='0' alt='Buy Me a Coffee at ko-fi.com' /></a>
 
-<img width="1224" height="1285" alt="preview" src="https://github.com/user-attachments/assets/45abebc9-e1e2-4d6f-8670-12016031ca2a" />
+<img width="1600" height="1300" alt="Animated Dock: the dock, its settings popup, app grid and right-click menu" src="preview.png" />
 Like the plugin? ♥️ it on the Omarchy Marketplace to help others find it.
 
 # Animated Dock
@@ -49,6 +49,24 @@ https://youtu.be/LbPPyJSI1Dk?si=OWGd8sd5LZsrOqJ6
 
 V1.2 new features 
 https://youtu.be/fYIZ8h-PBu8?si=ceX1hQusIalt-ys2
+
+## Screenshots
+
+**The dock**
+
+<img alt="The dock along the bottom edge" src="screenshots/dock.png" />
+
+**Right-click menu** — the app's name and status, then its actions
+
+<img alt="Right-click menu for a pinned app" src="screenshots/right-click-menu.png" />
+
+**App grid** — open it from the Menu icon, then drag an app onto the dock to pin it
+
+<img alt="The app grid" src="screenshots/app-grid.png" />
+
+**Settings popup**
+
+<img alt="The Dock Settings popup" src="screenshots/settings.png" />
 
 ## Requirements
 
