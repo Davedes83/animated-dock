@@ -13,13 +13,33 @@ The falloff is a bell-curve Gaussian by default, or the quadratic fishbowl macOS
 uses — pick the curve from the settings popup. From there it adds:
 
 - **Four edges** with flexible positioning (start / center / end), optionally full length
-- **Smart hide**: a pressure-reveal hotspot, plus intelli-hide from windows that
-  overlap the dock
+- **Smart hide**: a pressure-reveal hotspot, optional intelli-hide (the dock
+  stays up until a window covers it), and it stays out of the way of
+  fullscreen games and videos
 - **Window controls**: scroll to cycle an app's windows, click to minimize / focus /
   launch, middle-click (or Ctrl-click) for a new window
-- **Running indicators**, a running-apps section, and per-app window counts
+- **Running indicators**, a running-apps section, and per-app window counts —
+  optionally only for the current workspace or monitor
+- **Window previews**: live thumbnails of an app's windows in its right-click menu
+- **Notification badges**: unread-notification counts on app icons
+- **Attention and launch feedback**: an icon bounces when its window wants
+  you, and pulses after a click until the app's window opens
+- **Fits any screen**: icons shrink when the dock would run off the edge, and
+  the dock can live on every monitor, the focused one, or the ones you name
+- **Edit pins in place**: rename, change icon, and add or remove dividers from
+  the right-click menu
+- **App grid with drag-to-pin**: the Menu icon opens a searchable grid of
+  every app; drag one onto the dock to pin it exactly where it lands
 - **Drag to reorder**, and drag a running app across the divider to pin it
-- **Hover labels**, themed tiles, icon tinting / monochrome, and a border glow
+- **Style presets** — Minimal, Glass, Classic and Floating — set a whole look
+  in one click
+- **Hover labels** (three sizes, boxed or plain), themed tiles, icon tinting /
+  monochrome, a border glow, a drop shadow, and a trash icon that shows full
+  or empty
+- **Indicators your way**: a dot, one dot per window, a line or none, in the
+  accent or text colour, on either side, with the focused app marked out
+- **Follows reduced motion**: with Omarchy's animations off (or a
+  software-rendered session) the dock stops animating too
 - **Taskbar sync**: mirror the dock's opacity, corner shape and border glow onto the
   Omarchy taskbar
 
@@ -55,7 +75,11 @@ Two optional extras the plugin manager doesn't do:
 
 - **Blur behind the dock** — copy [hypr/dock.lua](hypr/dock.lua) to
   `~/.config/hypr/dock.lua` and add
-  `pcall(require, "hypr.dock")` to `~/.config/hypr/hyprland.lua`.
+  `pcall(require, "hypr.dock")` to `~/.config/hypr/hyprland.lua`. It works
+  like Omarchy's own Glassy bar toggle: a layer rule blurs only the dock card,
+  using Omarchy's shared glass settings, and leaves your windows' blur alone
+  (blur stays off on a software-rendered session, as it does for the Glassy
+  bar). Remove the line to turn it off again.
 - **The configurator on your PATH** — the dock always runs its bundled
   copy, but for terminal use link it:
   `ln -s ~/.config/omarchy/plugins/animated.dock/bin/omarchy-dock-config ~/.local/bin/`
@@ -110,13 +134,31 @@ Settings on the plugin entry:
 | `glowAmount` | Glow strength, 0–1 (default 0.5) |
 | `glowFocus` | How the halo is weighted: `"full"` (default) all round, `"bottom"` pushed toward the docked edge, or `"top"` the other way |
 | `autohide` | `false` keeps the dock always visible (default true) |
-| `dodge` | Intelli-hide from overlapping / fullscreen windows (default true) |
+| `dodge` | Don't reveal the dock over a fullscreen window — a game or video — when the edge is brushed (default true; a maximized window doesn't count, and IPC `show` still works) |
+| `intellihide` | Keep the dock up on the monitor in use until a window covers it, then slide it away; the edge still reveals it (default false; needs `autohide`) |
 | `pressure` | Reveal delay collapses to zero on the edge hotspot (default true) |
 | `revealDelay`, `hideDelay` | Hover-in and hover-out delays, ms |
 | `hotspotFullWidth`, `hotspotHeight` | Size of the trigger zone on the edge |
 | `showWhenEmpty` | Keep the card up on empty workspaces — on the monitor in use only, so idle secondary monitors still auto-hide |
-| `runningIndicator` | `"dot"` (default), `"line"`, or `"none"` |
+| `runningIndicator` | `"dot"` (default), `"dots"` (one per window, up to three), `"line"`, or `"none"` |
+| `indicatorColor` | `"accent"` (default) or `"text"` |
+| `indicatorPosition` | `"edge"` (default, the side facing the screen edge) or `"inner"` |
+| `focusHighlight` | How the focused app stands out: `"subtle"` (default, a brighter indicator), `"indicator"` (a longer one), `"tile"` (a faint tile behind its icon), or `"both"` |
+| `badgeStyle`, `badgeColor` | Notification badge as a `"count"` (default) or a `"dot"`, in the `"urgent"` (default) or `"accent"` colour |
+| `labelSize`, `labelStyle` | Hover label `"small"` / `"normal"` (default) / `"large"`, as a `"pill"` (default) or `"plain"` outlined text |
+| `zoomSpread` | How far the magnifier reaches along the row, 0.5–2 (default 1) |
+| `shadow`, `shadowStrength` | Soft drop shadow round the dock (default off; strength 0–1, default 0.5) |
+| `revealStyle` | How the dock appears: `"slide"` (default), `"fade"`, or `"slideFade"` |
+| `appsMenu` | What the Menu icon opens: `"dock"` — the dock's app grid (default) — or `"omarchy"` for the shell's app menu |
+| `animateIcons` | Running apps' icons grow in and shrink away as apps open and close (default true) |
 | `showRunning` | The running-apps section (default true) |
+| `isolate` | Which windows count as running: `"none"` (default, all of them), `"workspace"` (the active workspace of the dock's monitor) or `"monitor"` (any workspace on that monitor). Affects the running section, the dots and counts, and clicks: an app with no window in scope launches a new one |
+| `monitors` | Where the dock lives: `"all"` (default), `"focused"` (the monitor with keyboard focus), or a list of outputs such as `["DP-1"]`. A list naming no connected output falls back to all, so a stale name never loses the dock |
+| `fitToScreen` | Shrink the icons when the dock would be longer than the screen (default true) |
+| `previews` | Live window thumbnails in the right-click menu (default true) |
+| `notificationBadges` | Unread-notification count on each app's icon (default true; see below) |
+| `attention` | Bounce an icon while one of its windows wants attention (default true) |
+| `launchFeedback` | Pulse a launched app's icon until its first window appears (default true) |
 | `labels` | Label pill beside the hovered item (default true) |
 | `tintIcons`, `tintRunning`, `monochrome` | Icon colorization (defaults false / true / false) |
 | `tooltips` | Show the icon's name on hover (default true) |
@@ -128,23 +170,41 @@ Item forms in `items[]`:
 - `{ "desktop": "kitty" }` — launch a desktop entry
 - `{ "exec": "cmd", "icon": "…", "label": "…" }` — run any command
 - `{ "exec": "cmd", "glyph": "NICON" }` — a Nerd Font glyph instead of an icon
-- `{ "showApps": true }` — the shell app menu
-- `{ "trash": true }` — open the trash in the file manager
+- `{ "showApps": true }` — the Menu icon: opens the app grid (see `appsMenu`)
+- `{ "trash": true }` — open the trash in the file manager (its icon shows
+  full or empty)
 - `{ "spacer": true }` — divider rule
-- `{ "when": "<cmd>" }` — show only while the command exits 0
+- `{ "when": "<cmd>" }` — show only while the command exits 0 (re-checked
+  every few seconds). Keep it to one simple command such as
+  `test -f /path` or `pgrep -x steam`: a condition containing shell
+  metacharacters (`; & | $` and backticks, brackets, braces, parentheses,
+  redirections, globs, `~ # % ^ \`) is treated as false
 
 ### Settings popup
 
 Right-click the dock and pick **Settings** to edit the everyday options
-visually. The popup is grouped into five uppercase sections so it stays easy
-to scan as the dock grows:
+visually. A pinned title bar sits over a scrolling body of grouped cards,
+so it stays easy to scan as the dock grows:
 
-- **Appearance** — icon size, icon magnification (fisheye strength),
-  the Gaussian-zoom curve toggle, background opacity, corner shape,
-  position, full length, and the border toggle beside its opacity slider
-- **Glow** — the border-glow toggle together with the strength slider and
-  focus picker that it reveals
-- **Behaviour** — auto-hide and icon-name tooltips
+- **Appearance** — style presets, your own saved styles, icon size (with a note when the icons are
+  shrunk to fit), icon magnification (fisheye strength) and its reach, the
+  Gaussian-zoom curve
+  toggle, background opacity, corner shape, position, alignment, which
+  monitors to show on (only with more than one), full length, and the
+  border toggle beside its opacity slider
+- **Glow & shadow** — the border-glow toggle together with the strength
+  slider and focus picker that it reveals, and the drop shadow with its
+  strength
+- **Behaviour** — auto-hide, icon-name tooltips, the running-apps section,
+  hiding over fullscreen apps, intelli-hide, hide delay, how the dock
+  appears (slide / fade / both), running apps from everywhere / this
+  workspace / this monitor, fit to screen, notification badges, window
+  previews, bounce for attention, launch feedback and icon animation
+- **Indicators & labels** — running-indicator style, colour and side, the
+  focused-app highlight, badge style and colour, and hover-label size and
+  style
+- **Reset to defaults** — click twice; pinned items and the taskbar-sync
+  choices are kept
 - **Taskbar sync** — the "Sync taskbar opacity / corners / glow" toggles
 - **Support** — the Ko-fi link
 
@@ -153,12 +213,88 @@ and the sync toggles auto-install taskbar support the first time they are
 used (see below).
 
 The popup deliberately covers the settings you reach for, not every setting
-the dock understands. The finer ones — `align`, `spacing`, `padding`,
-`edgeGap`, `dodge`, `showRunning`, `runningIndicator`, `monochrome`,
-`tintIcons` / `tintRunning`, `tiles` and friends, `zoomRaise`,
-`revealDelay` / `hideDelay`, `hotspotHeight` / `hotspotFullWidth`,
-`glyphScale`, `glyphColor` — are the table's keys, set with
-`omarchy-dock-config set <key> <json>`.
+the dock understands. The finer ones — `spacing`, `padding`,
+`edgeGap`, `monochrome`, `tintIcons` / `tintRunning`, `tiles` and
+friends, `zoomRaise`, `revealDelay`, `hotspotHeight` / `hotspotFullWidth`,
+`glyphScale`, `glyphColor`, a multi-monitor `monitors` list — are the
+table's keys, set with `omarchy-dock-config set <key> <json>`.
+
+### Your own styles
+
+Under the presets, **Save current…** names the dock's current look and adds
+it to **Your styles**; click a name to switch to it (the one the dock matches
+right now is highlighted), and **Delete…** forgets one. A style holds how the
+dock looks — size, magnification, opacity, corners, border, glow, shadow,
+tiles, tinting, indicators, badges, labels, spacing and the reveal style —
+but not where it sits or how it behaves, so switching never moves the dock to
+another edge or turns auto-hide on or off. A style that leaves a setting
+alone puts it back to its default when applied, so switching is exact. With
+taskbar sync on, the taskbar follows. Styles live in the dock's entry in
+shell.json (`savedStyles`) and survive `reset`.
+
+### App grid
+
+The Menu icon at the start of the dock opens a grid of every installed app
+(the same set Omarchy's launcher shows). Type to search; the arrow keys,
+Tab and Page Up/Down move the selection, Enter launches it, and Escape clears
+the search, then closes the grid. Click an app to launch it.
+
+**Drag an app out of the grid onto the dock to pin it there.** The grid
+steps aside while you drag, the dock opens a gap where the app will land,
+and dropping it pins the app at that spot — or moves it there, if it is
+already pinned. Let go anywhere else and nothing changes. A dot marks the
+apps already in the dock. The grid matches Omarchy's own (size, theme-tinted
+icons, scrolling), and a keybinding can open it too:
+
+```
+omarchy-shell animated.dock apps
+```
+
+Set `appsMenu` to `"omarchy"` (Settings → Behaviour → Menu icon opens) to
+have the Menu icon open the shell's app menu instead. New installs start
+with the Menu icon and a divider ahead of the default apps.
+
+### Right-click menu
+
+An app's menu lists its desktop actions, New Window, Pin/Unpin, and — on
+pinned items — **Rename…**, **Change Icon…** and **Add / Remove Divider
+After**. Rename and Change Icon ask with Omarchy's own text prompt; an icon
+can be a theme icon name, a file path, a Nerd Font glyph, or `default` for
+the app's own. With `previews` on, the menu opens with a live thumbnail of
+each of the app's windows (up to six): click one to focus it, middle-click to
+close it.
+
+### Notification badges
+
+The shell's notification daemon keeps its cards in
+`~/.local/state/omarchy/notifications/`; the dock watches those files (no
+polling). A badge counts an app's notifications that are still on screen,
+plus any that timed out without being read since the dock started.
+Clicking the app's icon or focusing one of its windows clears it, and
+notifications you dismissed or clicked never count. Matching is by the
+notification's app name against the item's label, desktop entry name and
+window class, so an app that names itself something else in its
+notifications won't get a badge.
+
+### Keyboard launching
+
+`omarchy-shell animated.dock launch <slot>` clicks the dock's Nth icon
+(1-based, counting dividers, in the order you see), and `toggle` / `show` /
+`hide` drive the reveal. Omarchy already uses Super+1–9, Super+Shift+1–9 and
+Super+Alt+1–9, so Super+Ctrl+Alt is free for the dock. In
+`~/.config/hypr/bindings.lua`:
+
+```lua
+for slot = 1, 9 do
+  o.bind("SUPER + CTRL + ALT + code:" .. tostring(slot + 9),
+    "Dock slot " .. slot, "omarchy-shell animated.dock launch " .. slot)
+end
+o.bind("SUPER + CTRL + ALT + K", "Toggle dock", "omarchy-shell animated.dock toggle")
+```
+
+Desktop entries are looked up in every XDG data directory (`$XDG_DATA_HOME`,
+`$XDG_DATA_DIRS`, and the Flatpak export dirs), so pinning a Flatpak or Snap
+app pins its launcher too.
 
 ### Programmatic CLI
 
@@ -174,6 +310,14 @@ omarchy-dock-config unpin <index>
 omarchy-dock-config move <from> <to>
 omarchy-dock-config set-item <index> <json>
 omarchy-dock-config add <json> [index]
+omarchy-dock-config rename <index> <label>   # "" clears the label
+omarchy-dock-config set-icon <index> <icon>  # icon name, path, glyph, or "default"
+omarchy-dock-config preset <name>        # minimal | glass | classic | floating
+omarchy-dock-config style-save <name>    # save the current look (same name replaces)
+omarchy-dock-config style-apply <name>   # switch to a saved look
+omarchy-dock-config style-delete <name>
+omarchy-dock-config style-list
+omarchy-dock-config reset                # settings to defaults; items and sync choices kept
 omarchy-dock-config set <key> <json>     # dock-level; null unsets
 omarchy-dock-config opacity <n>          # dock bg opacity (0.35 or 35); also mirrors taskbar when sync is on
 omarchy-dock-config corner-shape <square|pill|rounded>  # dock shape; also mirrors taskbar when sync is on
@@ -214,9 +358,10 @@ support itself:
    (`Bar.qml` and `BarModel.js`) are refreshed; `widgets/`, `indicators/`, the
    manifest and any other local customisation are left alone. The new files are
    staged and patched beside the clone and then moved into place, so a failure
-   cannot leave a half-written clone; the old files are backed up to
-   `Bar.qml.pre-animated-dock-refresh.<timestamp>` (and the same for
-   `BarModel.js`). A marker file (`.animated-dock-source`) records the stock
+   cannot leave a half-written clone. The old files are backed up to
+   `Bar.qml.pre-animated-dock-refresh.XXXXXX` (and the same for
+   `BarModel.js`) while the swap happens; the `BarModel.js` backup is kept
+   afterwards if it differs from the new copy. A marker file (`.animated-dock-source`) records the stock
    bar's hash so an up-to-date clone is left untouched, and a
    `.animated-dock-generated` hash means a hand-edited `Bar.qml` is never
    overwritten. This is what keeps the clone from freezing at the
@@ -253,8 +398,12 @@ traverse symlinks — with the plugin directory linked into a checkout, apply
 QML edits by hand with:
 
 ```bash
-omarchy-shell shell rescanPlugins      # or: omarchy restart shell
+omarchy restart shell
 ```
+
+(`omarchy-shell shell rescanPlugins` notices the change but keeps serving the
+previously loaded QML from the engine's cache, so a restart is what actually
+loads edited QML.)
 
 Edits to `shell.json` need none of this — the shell hot-reloads that on save.
 
@@ -292,7 +441,9 @@ reported by each dock window's `HoverHandler`, mapped to row coordinates)
 while keeping positions, the card and the border frozen.  `DockItem.qml`
 places and dresses each cell.
 `RunningModel.qml` derives the running section, `ContextMenu.qml` the
-right-click menu.
+right-click menu, and `DockSettings.qml` the settings popup, built from
+`SettingsSection.qml` cards and `DockToggle.qml` rows; `AppGrid.qml` is the
+Menu icon's app grid and its drag-to-pin.
 
 ## Uninstall
 

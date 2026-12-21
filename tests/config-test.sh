@@ -92,6 +92,23 @@ sandbox "$BASE"
 cfg pin org.example.OtherApp 1 >/dev/null
 check "pin at an index" '{"appId":"org.example.OtherApp","label":"org.example.OtherApp"}' "$(field '.items[1]')"
 
+# Desktop entries are looked up in every XDG data dir, so an app installed
+# somewhere other than ~/.local/share or /usr/share (Flatpak, Snap, Nix) pins
+# with its launcher instead of as a match-only item.
+sandbox "$BASE"
+xdg_extra="$SANDBOX/flatpak/exports/share"
+mkdir -p "$xdg_extra/applications"
+printf '[Desktop Entry]\nName=Fake\nExec=true\n' >"$xdg_extra/applications/org.example.FlatApp.desktop"
+printf '[Desktop Entry]\nName=Wm\nExec=true\nStartupWMClass=wmXClass\n' >"$xdg_extra/applications/org.example.WmApp.desktop"
+xdg_cfg() { HOME="$SANDBOX" XDG_DATA_HOME="$SANDBOX/.local/share" XDG_DATA_DIRS="$xdg_extra:/usr/share" "$CONFIG" "$@" 2>&1; }
+xdg_cfg pin org.example.FlatApp >/dev/null
+check "pin finds an entry in XDG_DATA_DIRS" '{"desktop":"org.example.FlatApp"}' "$(field '.items[3]')"
+# The appId is a literal, not a regex: "wm.Class" must not match "wmXClass".
+xdg_cfg pin wm.Class >/dev/null
+check "StartupWMClass match is literal" '{"appId":"wm.Class","label":"wm.Class"}' "$(field '.items[4]')"
+xdg_cfg pin wmxclass >/dev/null
+check "pin matches StartupWMClass" '{"desktop":"org.example.WmApp"}' "$(field '.items[5]')"
+
 sandbox "$BASE"
 cfg unpin 0 >/dev/null
 check "unpin drops the slot" 2 "$(field '.items | length')"
@@ -108,6 +125,79 @@ check "unpin rejects a bad index" 1 "$(cfg_rc unpin 99)"
 check "move rejects a bad source" 1 "$(cfg_rc move 9 0)"
 check "unpin rejects a negative index" 1 "$(cfg_rc unpin -- -1)"
 check "a rejected edit changes nothing" "$BASE_CANON" "$(whole)"
+
+# ------------------------------------------------------- rename / set-icon
+echo
+echo "rename / set-icon"
+sandbox "$BASE"
+cfg rename 0 '  My Terminal ' >/dev/null
+check "rename sets a trimmed label" '{"desktop":"kitty","label":"My Terminal"}' "$(field '.items[0]')"
+cfg rename 0 '' >/dev/null
+check "an empty rename clears the label" '{"desktop":"kitty"}' "$(field '.items[0]')"
+cfg rename 0 '$(touch pwned)' >/dev/null
+check "rename stores shell text literally" '$(touch pwned)' "$(field '.items[0].label')"
+check "rename rejects a bad index" 1 "$(cfg_rc rename 9 x)"
+
+sandbox "$BASE"
+cfg set-icon 0 utilities-terminal >/dev/null
+check "set-icon takes an icon name" '{"desktop":"kitty","icon":"utilities-terminal"}' "$(field '.items[0]')"
+cfg set-icon 0 $'\uf120' >/dev/null
+check "set-icon takes a glyph (and drops the icon)" 'true' "$(field '.items[0] == {"desktop":"kitty","glyph":"\uf120"}')"
+cfg set-icon 0 default >/dev/null
+check "set-icon default drops both" '{"desktop":"kitty"}' "$(field '.items[0]')"
+touch "$SANDBOX/icon.png"
+# shellcheck disable=SC2088 # the literal ~ is what's under test
+HOME="$SANDBOX" "$CONFIG" set-icon 0 '~/icon.png' >/dev/null 2>&1
+check "set-icon expands ~ in a path" "$SANDBOX/icon.png" "$(field '.items[0].icon')"
+check "set-icon rejects a missing file" 1 "$(cfg_rc set-icon 0 /no/such/icon.png)"
+check "set-icon rejects shell text" 1 "$(cfg_rc set-icon 0 'a b; c')"
+
+# ----------------------------------------------------------------- preset
+echo
+echo "preset"
+sandbox '{"plugins":[{"id":"animated.dock","autohide":false,"glow":true,"items":[{"desktop":"kitty"}]}]}'
+cfg preset floating >/dev/null
+check "preset sets the look" '"pill" 0.75 "dots" true false' "$(field '[.cornerShape, .backgroundOpacity, .runningIndicator, .shadow, .glow] | map(tojson) | join(" ")')"
+check "preset keeps behaviour and items" 'false [{"desktop":"kitty"}]' "$(field '"\(.autohide) \(.items | tojson)"')"
+check "preset rejects an unknown name" 1 "$(cfg_rc preset shiny)"
+
+# ------------------------------------------------------------ saved styles
+echo
+echo "saved styles"
+sandbox '{"plugins":[{"id":"animated.dock","iconSize":60,"cornerShape":"pill","edge":"left","autohide":false,"items":[{"desktop":"kitty"}]}]}'
+cfg style-save "My Pill" >/dev/null
+check "style-save snapshots only the look" '{"iconSize":60,"cornerShape":"pill"}' "$(field '.savedStyles["My Pill"]')"
+cfg set iconSize 30 >/dev/null
+cfg set shadow true >/dev/null
+cfg style-save Small >/dev/null
+cfg style-apply "My Pill" >/dev/null
+check "style-apply restores the look exactly" '60 "pill" null' "$(field '[.iconSize, .cornerShape, .shadow] | map(tojson) | join(" ")')"
+check "style-apply leaves position, behaviour and items" '"left" false 1' "$(field '[.edge, .autohide, (.items | length)] | map(tojson) | join(" ")')"
+check "style-list prints the names" 'My Pill,Small' "$(cfg style-list | paste -sd,)"
+check "style-save rejects shell text" 1 "$(cfg_rc style-save 'a;b')"
+check "style-apply rejects an unknown name" 1 "$(cfg_rc style-apply Nope)"
+cfg reset >/dev/null
+check "reset keeps saved styles" 2 "$(field '.savedStyles | length')"
+cfg style-delete Small >/dev/null
+cfg style-delete "My Pill" >/dev/null
+check "deleting the last style drops savedStyles" null "$(field '.savedStyles')"
+check "set can't write savedStyles" 1 "$(cfg_rc set savedStyles '{}')"
+
+# The dock reads the same style keys the configurator saves.
+style_lists_match() {
+  local a b
+  a=$(sed -n '/^STYLE_KEYS=(/,/^)/p' "$CONFIG" | tr -d '\n' | sed 's/.*(\(.*\))/\1/' | tr -s ' ' '\n' | sed '/^$/d' | sort)
+  b=$(sed -n '/property var styleKeys/,/\]/p' "$REPO/Dock.qml" | grep -oE '"[a-zA-Z]+"' | tr -d '"' | sort)
+  [[ -n $a && $a == "$b" ]] && echo yes
+}
+check "Dock.qml and the configurator agree on style keys" yes "$(style_lists_match)"
+
+# ------------------------------------------------------------------ reset
+echo
+echo "reset"
+sandbox '{"plugins":[{"id":"animated.dock","iconSize":60,"edge":"left","isolate":"workspace","monitors":["DP-1"],"barSyncConsent":true,"items":[{"desktop":"kitty"}]}]}'
+cfg reset >/dev/null
+check "reset drops settings, keeps items and consent" '{"id":"animated.dock","barSyncConsent":true,"items":[{"desktop":"kitty"}]}' "$(entry)"
 
 # -------------------------------------------------------------------- set
 echo
@@ -160,9 +250,9 @@ cfg seed-defaults >/dev/null
 check "seed keeps a hand-tuned key" "top" "$(field '.edge')"
 check "seed keeps a hand-tuned number" 60 "$(field '.iconSize')"
 check "seed adds the style defaults" 0.75 "$(field '.backgroundOpacity')"
-check "seed adds the starter items" 4 "$(field '.items | length')"
+check "seed adds the starter items" 5 "$(field '.items | length')"
 cfg seed-defaults >/dev/null
-check "seed is idempotent" 4 "$(field '.items | length')"
+check "seed is idempotent" 5 "$(field '.items | length')"
 
 sandbox '{"plugins":[{"id":"animated.dock"}]}'
 cfg seed-defaults >/dev/null
@@ -321,6 +411,8 @@ echo "read-only commands"
 sandbox "$BASE"
 check "default-items prints an array" "yes" \
   "$(cfg default-items | jq -e 'type == "array" and length > 0' >/dev/null 2>&1 && echo yes)"
+check "default-items starts with the Menu icon and a divider" '[true,true]' \
+  "$(cfg default-items | jq -c '[.[0].showApps == true, .[1].spacer == true]')"
 check "default-items writes nothing" "$BASE_CANON" "$(whole)"
 rm -f "$(cfgfile)"
 check "default-items needs no shell.json" 0 "$(cfg_rc default-items)"

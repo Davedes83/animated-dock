@@ -3,6 +3,7 @@ import Quickshell
 import Quickshell.Io
 import Quickshell.Wayland
 import Quickshell.Hyprland
+import Qt.labs.folderlistmodel
 import qs.Commons
 import qs.Commons as Commons
 import qs.Ui
@@ -71,7 +72,6 @@ Item {
   readonly property real idleMoveEpsIdle: 0.5         // 0.5px when lens inactive
   // Reveal animation
   readonly property int revealSlideDuration: 190       // ms, slide in/out
-  readonly property int dodgePollInterval: 150         // ms, intelli-hide check
   // Label flash
   readonly property int labelFlashDuration: 900        // ms, hovered label timeout
   // Hover magnify (when fisheye off)
@@ -110,6 +110,8 @@ Item {
   // Injected by the shell's panel loader.
   property var shell: null
   property var manifest: null
+  // "v2.0.0", for the settings popup's title bar.
+  readonly property string version: manifest && manifest.version ? "v" + String(manifest.version) : ""
 
   readonly property string pluginId: manifest && manifest.id ? String(manifest.id) : "animated.dock"
 
@@ -290,9 +292,34 @@ Item {
   readonly property bool pressure: flag("pressure", true)
 
   readonly property bool showRunning: flag("showRunning", true)
-  readonly property string runningIndicator:
-    (config.runningIndicator === "line" || config.runningIndicator === "none")
+  readonly property string runningIndicator: indicatorStyle
+
+  // "dots" draws one dot per window, up to three.
+  readonly property string indicatorStyle:
+    (config.runningIndicator === "line" || config.runningIndicator === "none" || config.runningIndicator === "dots")
       ? String(config.runningIndicator) : "dot"
+  // Indicator ink: the theme accent (default) or the text colour.
+  readonly property color indicatorColor: String(config.indicatorColor || "") === "text"
+    ? Commons.Color.popups.text : Commons.Color.accent
+  // Which side of the icon it sits on: "edge" (default, toward the screen
+  // edge) or "inner" (toward the desktop).
+  readonly property bool indicatorInner: String(config.indicatorPosition || "") === "inner"
+  // How the focused app stands out from the merely running ones:
+  // "subtle" (default) only brightens its indicator, "indicator" also
+  // stretches it, "tile" lays a faint tile behind its icon, "both" does both.
+  readonly property string focusHighlight: {
+    var v = String(config.focusHighlight || "")
+    return (v === "indicator" || v === "tile" || v === "both") ? v : "subtle"
+  }
+  // Notification badge: "count" (default) or a plain "dot"; in the theme's
+  // "urgent" colour (default) or its "accent".
+  readonly property bool badgeDot: String(config.badgeStyle || "") === "dot"
+  readonly property color badgeColor: String(config.badgeColor || "") === "accent"
+    ? Commons.Color.accent : Commons.Color.urgent
+  // Running-section icons grow in when an app opens and shrink away when it
+  // closes, instead of popping (`animateIcons`, default on; never with
+  // reduced motion).
+  readonly property bool animateIcons: flag("animateIcons", true) && !Style.reduceMotion
 
   readonly property bool tintIcons: flag("tintIcons", false)
   readonly property bool tintRunning: flag("tintRunning", true)
@@ -315,7 +342,22 @@ Item {
   // ANIM_ICON_RAISE is 0.5).
   readonly property real zoomRaise: fraction("zoomRaise", zoomRaiseDefault)
   // Animation length of the reflow, ms.
-  readonly property int animMs: Math.round(num0("animation", 110))
+  readonly property int animMs: Style.duration(Math.round(num0("animation", 110)))
+  // Short fades and glides (opacity, colour, hover pop). Like animMs they
+  // drop to 0 when Omarchy's animations are off (Appearance > Animations, or
+  // a software-rendered session): Style.duration() follows Hyprland's own
+  // animations:enabled, so the dock moves exactly when the desktop does.
+  readonly property int fadeMs: Style.duration(140)
+  readonly property int slideMs: Style.duration(revealSlideDuration)
+  // How the dock appears and goes: "slide" (default) slides it in from the
+  // edge with a quick fade, "fade" fades it in place, "slideFade" slides
+  // and fades together over the whole slide.
+  readonly property string revealStyle: {
+    var v = String(config.revealStyle || "")
+    return (v === "fade" || v === "slideFade") ? v : "slide"
+  }
+  readonly property int revealFadeMs: revealStyle === "slide" ? fadeMs
+    : Style.duration(revealStyle === "fade" ? 220 : revealSlideDuration)
 
   // The slider's 0–1 override is applied on top of the theme's border color
   // (RGB preserved, alpha forced), so the label matches what renders.
@@ -334,6 +376,19 @@ Item {
   // the extra bloom onto the side of the border that faces the screen edge —
   // an underglow look for a dock, strongest at the docked edge, normal up
   // top — and "top" shifts it the other way. Off by default.
+  // How far the magnifier reaches along the row, as a multiple of the
+  // built-in reach: 0.5 grows only the icon under the pointer and its
+  // nearest neighbours, 2 swells a wide stretch. The icons grow in place,
+  // so a wider lens never needs more room at the card's ends.
+  readonly property real zoomSpread: Math.max(0.5, Math.min(2.0, num("zoomSpread", 1.0)))
+
+  // Drop shadow: a soft dark bloom round the card, cut out under the card
+  // itself so a translucent dock doesn't turn muddy. Separates the dock
+  // from a light theme or a busy wallpaper, where a glow can't. It shares
+  // the glow's room in the window. Off by default.
+  readonly property bool shadowEnabled: flag("shadow", false)
+  readonly property real shadowStrength: fraction("shadowStrength", 0.5)
+
   readonly property bool glowEnabled: flag("glow", false)
   readonly property real glowStrength: fraction("glowAmount", 0.5)
   // "bottom" pushes the halo toward the docked edge (the underglow look),
@@ -344,7 +399,7 @@ Item {
     Border.surfaceSpec("popups", "border", Commons.Color.popups.border, Math.max(1, Style.space(2))))
   // How far past the card the halo may bloom; the window reserves this much
   // room so the glow is never clipped by the surface edge.
-  readonly property int glowRoom: glowEnabled ? Math.max(1, Style.space(glowRoomBase)) : 0
+  readonly property int glowRoom: (glowEnabled || shadowEnabled) ? Math.max(1, Style.space(glowRoomBase)) : 0
   // Extra room along the edge: both flanks for a centred card, one (the
   // non-corner side) for start/end. A full-width card ends at the screen
   // corners, so any extra would be off-screen — none.
@@ -387,11 +442,16 @@ Item {
     dock: root
   }
 
+  AppGrid {
+    id: appGrid
+    dock: root
+  }
+
   readonly property bool menuOpen: contextMenu.open
   readonly property bool settingsOpen: settingsWindow.open
   readonly property int menuIndex: menuOpen && contextMenu.anchorCell ? contextMenu.anchorCell.index : -1
   // Anything that holds the dock revealed while it's up.
-  readonly property bool popupOpen: menuOpen || settingsOpen
+  readonly property bool popupOpen: menuOpen || settingsOpen || appGrid.open
 
   function openMenu(cell) {
     if (!cell || cell.isRule) return
@@ -480,6 +540,93 @@ Item {
     Util.execDetached(configCmd + " unpin " + idx)
   }
 
+  // --------------------------------------------------------- saved styles
+  //
+  // The user's own named looks (configurator style-save / style-apply). The
+  // key list mirrors the configurator's STYLE_KEYS.
+  readonly property var styleKeys: ["animation", "backgroundOpacity", "badgeColor", "badgeStyle",
+    "border", "borderOpacity", "cornerRadius", "cornerShape", "edgeGap", "focusHighlight",
+    "gaussianZoom", "glow", "glowAmount", "glowFocus", "glyphColor", "glyphScale", "iconOpacity",
+    "iconSize", "indicatorColor", "indicatorPosition", "labelSize", "labelStyle", "labels",
+    "magnify", "monochrome", "padding", "revealStyle", "runningIndicator", "shadow",
+    "shadowStrength", "spacing", "tileInset", "tileOpacity", "tileRadius", "tiles", "tintIcons",
+    "tintRunning", "tooltips", "zoom", "zoomRaise", "zoomSpread"]
+  readonly property var savedStyles: Util.isPlainObject(config.savedStyles) ? config.savedStyles : ({})
+  readonly property var savedStyleNames: Object.keys(savedStyles).sort(function(a, b) {
+    return a.toLowerCase() < b.toLowerCase() ? -1 : a.toLowerCase() > b.toLowerCase() ? 1 : 0
+  })
+  // The saved style the dock looks like right now, if any.
+  readonly property string activeStyle: {
+    var names = savedStyleNames
+    for (var i = 0; i < names.length; i++) {
+      var st = savedStyles[names[i]]
+      if (!Util.isPlainObject(st)) continue
+      var same = true
+      for (var k = 0; k < styleKeys.length && same; k++)
+        same = JSON.stringify(config[styleKeys[k]]) === JSON.stringify(st[styleKeys[k]])
+      if (same) return names[i]
+    }
+    return ""
+  }
+
+  function saveStylePrompt() {
+    Util.execDetached('v=$(omarchy-menu-input "Name this style (a used name is replaced)" --width 440) || exit 0\n'
+      + '[ -n "$v" ] || exit 0\n'
+      + root.configCmd + ' style-save "$v" || omarchy-notification-send -g 󰏘 "Style names: letters, digits, spaces, . _ -"')
+  }
+
+  function applyStyle(name) {
+    Util.execDetached(root.configCmd + " style-apply " + Util.shellQuote(name))
+  }
+
+  function deleteStylePrompt() {
+    var names = savedStyleNames
+    if (names.length === 0) return
+    var opts = names.map(function(n) { return Util.shellQuote(n) }).join(" ")
+    Util.execDetached('v=$(omarchy-menu-select "Delete which style?" ' + opts + ') || exit 0\n'
+      + '[ -n "$v" ] || exit 0\n'
+      + root.configCmd + ' style-delete "$v"')
+  }
+
+  // ---------------------------------------------------------- pin editing
+  //
+  // Rename… / Change icon… ask with Omarchy's own text prompt
+  // (omarchy-menu-input) and write through the configurator. The typed text
+  // only ever reaches the configurator as a positional argument ("$v"),
+  // never as shell code. A cancelled or empty prompt changes nothing.
+  function promptThenRun(prompt, subcommand, idx) {
+    var script = 'v=$(omarchy-menu-input ' + Util.shellQuote(prompt) + ' --width 420) || exit 0\n'
+      + '[ -n "$v" ] || exit 0\n'
+      + root.configCmd + ' ' + subcommand + ' ' + idx + ' "$v"'
+    Util.execDetached(script)
+  }
+
+  function renameItem(item) {
+    var idx = items.indexOf(item)
+    if (idx >= 0) promptThenRun("Rename (empty = keep)", "rename", idx)
+  }
+
+  function changeIcon(item) {
+    var idx = items.indexOf(item)
+    if (idx >= 0) promptThenRun("Icon name, file path or glyph (\"default\" resets)", "set-icon", idx)
+  }
+
+  function nextIsSpacer(item) {
+    var idx = items.indexOf(item)
+    var next = idx >= 0 ? items[idx + 1] : null
+    return Util.isPlainObject(next) && next.spacer === true
+  }
+
+  function addDividerAfter(item) {
+    var idx = items.indexOf(item)
+    if (idx >= 0) Util.execDetached(configCmd + " add '{\"spacer\":true}' " + (idx + 1))
+  }
+
+  function removeDividerAfter(item) {
+    var idx = items.indexOf(item)
+    if (idx >= 0 && nextIsSpacer(item)) Util.execDetached(configCmd + " unpin " + (idx + 1))
+  }
+
   // The Apps (showApps) icon's Settings row: open the dock's own settings
   // window, anchored to the icon that summoned it.
   function openSettings(cell) {
@@ -493,10 +640,76 @@ Item {
 
   function windowsFor(item) { return running.windowsFor(item) }
 
+  // ------------------------------------------------- icon in/out animation
+  //
+  // A running-section app that closes stays in the row a moment as a
+  // "leaving" ghost (__leaving) that shrinks away before the row closes up;
+  // one that opens grows in (DockItem). Ghosts keep the slot they had.
+  property var shownExtras: []
+  property var leavingExtras: []   // [{ item, until }]
+  property var seenRunning: ({})   // itemKey -> true, for grow-in
+  property bool iconAnimReady: false
+  Timer { interval: 1500; running: true; onTriggered: root.iconAnimReady = true }
+
+  function extrasKey(it) { return root.itemKey(it) }
+
+  // Called by DockItem when a running-section icon is created: true the
+  // first time this app shows up after start-up, so only real arrivals grow.
+  function claimArrival(item) {
+    var k = root.itemKey(item)
+    if (!k || root.seenRunning[k]) return false
+    root.seenRunning[k] = true
+    return root.iconAnimReady && root.animateIcons
+  }
+
+  Connections {
+    target: running
+    function onExtrasChanged() { root.syncExtras() }
+  }
+
+  function syncExtras() {
+    var now = running.extras
+    var nowKeys = now.map(root.extrasKey)
+    var prev = root.shownExtras
+    var leaving = root.leavingExtras.filter(function(l) {
+      return nowKeys.indexOf(root.extrasKey(l.item)) < 0
+    })
+    if (root.animateIcons && root.iconAnimReady) {
+      for (var i = 0; i < prev.length; i++) {
+        var k = root.extrasKey(prev[i])
+        if (prev[i].__leaving || nowKeys.indexOf(k) >= 0) continue
+        if (leaving.some(function(l) { return root.extrasKey(l.item) === k })) continue
+        var ghost = {}
+        for (var f in prev[i]) ghost[f] = prev[i][f]
+        ghost.__leaving = true
+        leaving.push({ item: ghost, index: i })
+      }
+    }
+    // A closed app may come back; forget it so it grows in again.
+    for (var key in root.seenRunning)
+      if (nowKeys.indexOf(key) < 0 && !leaving.some(function(l) { return root.extrasKey(l.item) === key }))
+        delete root.seenRunning[key]
+    root.leavingExtras = leaving
+    var merged = now.slice()
+    for (var j = 0; j < leaving.length; j++)
+      merged.splice(Math.min(leaving[j].index, merged.length), 0, leaving[j].item)
+    root.shownExtras = merged
+    if (leaving.length > 0) leaveTimer.restart()
+  }
+
+  Timer {
+    id: leaveTimer
+    interval: Math.max(1, root.animMs + 120)
+    onTriggered: {
+      root.leavingExtras = []
+      root.syncExtras()
+    }
+  }
+
   readonly property var displayItems: {
     var out = shownItems.slice()
     if (showRunning) {
-      var ex = running.extras
+      var ex = root.shownExtras
       if (ex.length > 0) {
         out.push({ __divider: true })
         out = out.concat(ex)
@@ -564,6 +777,14 @@ Item {
 
   function evaluateConditions() {
     if (conditionIndices.length === 0) return
+    // One run at a time: assigning `running = true` to a process that is
+    // already running does nothing, so a second request would otherwise be
+    // lost (or, worse, the running batch's output would be read against the
+    // newer item set). Ask for a fresh run once this one finishes instead.
+    if (conditionProc.running) {
+      conditionProc.rerun = true
+      return
+    }
     var idx = conditionIndices.slice()
     conditionGeneration++
     conditionProc.generation = conditionGeneration
@@ -579,7 +800,12 @@ Item {
         lines.push("if { " + cmd + " ; } >/dev/null 2>&1; then echo 1; else echo 0; fi")
       }
     }
-    conditionProc.command = ["bash", "-lc", lines.join("\n")]
+    // Plain (non-login) bash, so the user's whole profile is not re-sourced
+    // every few seconds for as long as any `when` item exists. The PATH a
+    // login shell would have (tools a user's .bashrc adds) is read once at
+    // startup instead and handed to every run.
+    if (root.loginPath !== "") conditionProc.environment = { PATH: root.loginPath }
+    conditionProc.command = ["bash", "-c", lines.join("\n")]
     conditionProc.running = true
     // Hard backstop: kill the process if it exceeds the timeout.
     conditionKillTimer.restart()
@@ -594,6 +820,7 @@ Item {
     property var pendingIndices: []
     property int generation: 0
     property var pending: []
+    property bool rerun: false
 
     stdout: SplitParser {
       onRead: function(line) {
@@ -608,11 +835,20 @@ Item {
     }
 
     onRunningChanged: {
-      if (running) return
+      // Qualified on purpose: a bare `running` here resolves to the dock's
+      // RunningModel (id: running), which is always truthy, and used to make
+      // this handler return before any result was applied, so `when` items
+      // were never hidden.
+      if (conditionProc.running) return
       conditionKillTimer.stop()
       // A newer evaluateConditions() superseded this run; its stdout maps to
       // a previous item set and must not touch the current results.
       if (conditionProc.generation !== root.conditionGeneration) return
+      if (conditionProc.rerun) {
+        conditionProc.rerun = false
+        Qt.callLater(root.evaluateConditions)
+        return
+      }
       var idx = conditionProc.pendingIndices
       for (var i = 0; i < idx.length; i++) {
         var resolved = conditionProc.pending.length > i ? conditionProc.pending[i] : true
@@ -622,6 +858,19 @@ Item {
           next[idx[i]] = resolved
           root.conditionResults = next
         }
+      }
+    }
+  }
+
+  // The login shell's PATH, read once (see evaluateConditions).
+  property string loginPath: ""
+  Process {
+    running: true
+    command: ["bash", "-lc", "printf '%s' \"$PATH\""]
+    stdout: StdioCollector {
+      onStreamFinished: {
+        var p = String(text || "").trim()
+        if (p !== "" && p.indexOf("\n") < 0) root.loginPath = p
       }
     }
   }
@@ -680,8 +929,10 @@ Item {
   // Insertion slot among the un-dragged cells, from the dragged cell's
   // centre against the base-flow centres.
   readonly property int dropIndex: {
-    if (!dragging) return -1
-    var draggedCenter = dragPointer - dragGrabD + cellSize(displayItems[dragIndex]) / 2
+    if (!dragging && !extDragNear) return -1
+    var draggedCenter = dragging
+      ? dragPointer - dragGrabD + cellSize(displayItems[dragIndex]) / 2
+      : extPointer
     var x = 0
     var flow = 0
     var result = 0
@@ -701,10 +952,11 @@ Item {
     var xs = new Array(displayItems.length)
     var x = 0
     var flow = 0
-    var dw = dragging ? cellSize(displayItems[dragIndex]) + gap : 0
+    var dw = dragging ? cellSize(displayItems[dragIndex]) + gap
+      : extDragNear ? slot + gap : 0
     for (var i = 0; i < displayItems.length; i++) {
       if (i === dragIndex) { xs[i] = 0; continue }
-      xs[i] = x + (dragging && flow >= dropIndex ? dw : 0)
+      xs[i] = x + (dw > 0 && flow >= dropIndex ? dw : 0)
       x += cellSize(displayItems[i]) + gap
       flow++
     }
@@ -756,6 +1008,134 @@ Item {
 
   function cancelDrag() { dragIndex = -1 }
 
+  // ------------------------------------------------- drag in from app grid
+  //
+  // AppGrid holds the pointer while an app is dragged out of it and reports
+  // the pointer in global layout coordinates. Near the dock on that output,
+  // the row opens a slot-sized gap at the insertion point (the same dropIndex
+  // and cellPos as an in-dock drag); a drop there pins the app at that spot,
+  // or moves it there when it is already pinned.
+
+  property bool extDragActive: false
+  property bool extDragNear: false
+  property real extPointer: 0
+  // The row's origin measured before the gap opened. A centred dock grows
+  // both ways as the gap opens, so measuring it afresh would shift the
+  // pointer half a slot along the row and make the gap jump back and forth.
+  property var extOrigin: null
+  property string extOriginScreen: ""
+  onCellPosChanged: if (root.extDragActive || root.dragging) { root.ensureFishState(); root.fishSmoothing = true }
+
+  readonly property string appsMenu: String(config.appsMenu || "").toLowerCase() === "omarchy" ? "omarchy" : "dock"
+
+  // The Menu (showApps) icon: the dock's own app grid by default, or the
+  // shell's app menu when `appsMenu` is "omarchy".
+  function openApps(screenName) {
+    if (root.appsMenu === "omarchy") { Util.execDetached("omarchy menu summon apps"); return }
+    contextMenu.close()
+    settingsWindow.close()
+    var name = String(screenName || "") || root.targetScreen
+    if (!name && Hyprland.focusedMonitor) name = String(Hyprland.focusedMonitor.name || "")
+    appGrid.toggleOn(name)
+  }
+
+  // The grid keeps the dock up as the place to drop on.
+  function appGridOpened() { root.open() }
+  function appGridClosed() { root.popupReleased() }
+
+  function desktopKey(id) {
+    return String(id || "").replace(/\.desktop$/, "").toLowerCase()
+  }
+
+  function pinnedIndexOfDesktop(id) {
+    var want = root.desktopKey(id)
+    if (!want) return -1
+    for (var i = 0; i < items.length; i++) {
+      var it = items[i]
+      if (Util.isPlainObject(it) && it.desktop && root.desktopKey(it.desktop) === want) return i
+    }
+    return -1
+  }
+
+  function isPinnedDesktop(id) { return root.pinnedIndexOfDesktop(id) >= 0 }
+
+  // The row's origin on an output, in global layout coordinates: the card's
+  // screen rect, less the card's offset within its window, plus the row's
+  // offset within that window (read off any cell drawn there).
+  function rowOriginOn(screenName) {
+    var rect = root.cardScreenRect(screenName)
+    if (!rect) return null
+    for (var i = 0; i < cells.length; i++) {
+      var c = cells[i]
+      var w = c && c.QsWindow ? c.QsWindow.window : null
+      if (!w || String(w.screenName || "") !== screenName || !c.parent) continue
+      var o = c.parent.mapToItem(null, 0, 0)
+      if (vertical) return { x: rect.x, y: rect.y - w.cardOffset + o.y }
+      return { x: rect.x - w.cardOffset + o.x, y: rect.y }
+    }
+    return null
+  }
+
+  function externalDragBegin() {
+    contextMenu.close()
+    settingsWindow.close()
+    hoveredLabel = ""
+    extDragActive = true
+    extDragNear = false
+    root.open()
+  }
+
+  function externalDragMove(screenName, gx, gy) {
+    if (!extDragActive) return
+    var rect = root.cardScreenRect(screenName)
+    if (!extDragNear || !extOrigin || extOriginScreen !== screenName) {
+      extOrigin = root.rowOriginOn(screenName)
+      extOriginScreen = screenName
+    }
+    var origin = extOrigin
+    if (!rect || !origin) { extDragNear = false; return }
+    // Over the card, or within a slot of it on any side.
+    var reach = slot
+    var near = gx >= rect.x - reach && gx <= rect.x + rect.width + reach
+      && gy >= rect.y - reach && gy <= rect.y + rect.height + reach
+    extPointer = vertical ? gy - origin.y : gx - origin.x
+    extDragNear = near
+  }
+
+  // Returns true when the app landed on the dock.
+  function externalDragDrop(screenName, gx, gy, desktopId) {
+    externalDragMove(screenName, gx, gy)
+    var near = extDragNear
+    var t = dropIndex
+    externalDragEnd()
+    var key = String(desktopId || "").replace(/\.desktop$/, "")
+    if (!near || !key || t < 0) return false
+
+    // Where among the pinned items: before the pinned item at flow slot t,
+    // or at the end when t falls on the divider or the running section.
+    var insertAt = items.length
+    if (t < displayItems.length) {
+      var idx = items.indexOf(displayItems[t])
+      if (idx >= 0) insertAt = idx
+    }
+
+    var from = root.pinnedIndexOfDesktop(key)
+    if (from >= 0) {
+      var to = insertAt > from ? insertAt - 1 : insertAt
+      if (to !== from) Util.execDetached(configCmd + " move " + from + " " + to)
+    } else {
+      Util.execDetached(configCmd + " pin " + Util.shellQuote(key) + " " + insertAt)
+    }
+    return true
+  }
+
+  function externalDragEnd() {
+    extDragActive = false
+    extDragNear = false
+    extOrigin = null
+    if (!appGrid.open) root.popupReleased()
+  }
+
   // -------------------------------------------------------------- fisheye
   //
   // The lens. Every mouse move inside the dock reports the pointer's
@@ -777,7 +1157,7 @@ Item {
 
   property real pointerMain: 0
   property bool pointerInside: false
-  readonly property bool fisheyeActive: magnify && pointerInside && !dragging && revealed
+  readonly property bool fisheyeActive: magnify && pointerInside && !dragging && !extDragActive && revealed
 
   // The lens never applies its targets directly. Every cell holds a current
   // scale and position that a 16 ms loop eases toward the computed targets.
@@ -851,7 +1231,7 @@ Item {
     if (n === 0) return { scales: [], positions: [], length: 0 }
 
     var centers = baseCenters
-    var T = slot * lensReachFactor
+    var T = slot * lensReachFactor * zoomSpread
     // Gaussian width: σ = T/gaussianSigmaDivisor puts the falloff at ~1.1% of its peak when a
     // cell's centre sits on the quadratic's cut-off distance, so the bell
     // curve's asymptotic tail wears out inside the same reach.
@@ -908,7 +1288,8 @@ Item {
     var targets = computedTargets()
     ensureFishState()
 
-    var eased = easingFactor
+    // Reduced motion: land on the targets in one frame instead of easing.
+    var eased = Style.reduceMotion ? 1 : easingFactor
     var s = new Array(n)
     var p = new Array(n)
     var maxScaleDelta = 0
@@ -998,15 +1379,98 @@ Item {
     var total = 0
     var list = displayItems
     for (var i = 0; i < list.length; i++) total += cellSize(list[i])
+    // An app dragged in from the app grid holds a slot open for itself.
+    if (extDragNear) total += slot + (list.length > 0 ? gap : 0)
     return total + Math.max(0, list.length - 1) * gap
   }
 
   // -------------------------------------------------------------- sizing
 
-  readonly property int slot: Style.space(num("iconSize", 44))
+  // The configured icon size, before fitToScreen has had its say.
+  readonly property int baseSlot: Style.space(num("iconSize", 44))
   readonly property int pad: Style.space(num0("padding", 8))
   readonly property int gap: Style.space(num0("spacing", 6))
   readonly property int ruleWidth: Math.max(1, Style.space(1))
+
+  // ------------------------------------------------------- fit to screen
+  //
+  // Nothing else caps the dock's length: pin enough apps (on a side edge, a
+  // small laptop panel or a portrait monitor especially) and the card used
+  // to run off the screen. With `fitToScreen` (default on) the icons shrink,
+  // as macOS does, until the whole card — padding, rules, gaps and the lens
+  // reserve at its ends — fits the shortest monitor the dock appears on.
+  readonly property bool fitToScreen: flag("fitToScreen", true)
+  readonly property int minSlot: Math.max(16, Style.space(16))
+
+  // Usable length along the edge on the shortest allowed monitor: its
+  // logical size minus whatever the bar reserves on the perpendicular sides.
+  readonly property int availableMain: {
+    var screens = Quickshell.screens || []
+    var best = 0
+    for (var i = 0; i < screens.length; i++) {
+      var sc = screens[i]
+      var name = String(sc.name || "")
+      if (!root.screenAllowed(name)) continue
+      var hm = root.hyprMonitor(name)
+      var r = hm && hm.lastIpcObject ? hm.lastIpcObject.reserved : null
+      var res = (r && r.length === 4) ? [Number(r[0]), Number(r[1]), Number(r[2]), Number(r[3])] : [0, 0, 0, 0]
+      if (!res.every(isFinite)) res = [0, 0, 0, 0]
+      var len = vertical ? sc.height - res[1] - res[3] : sc.width - res[0] - res[2]
+      if (len > 0 && (best === 0 || len < best)) best = len
+    }
+    return best
+  }
+
+  // The largest slot whose card fits availableMain. cardMain is linear in the
+  // slot except for the lens reserve, max(0, slot·zoom/2 − pad) per end, so
+  // solve both pieces and keep whichever is consistent.
+  readonly property int fittedSlot: {
+    if (!fitToScreen || availableMain <= 0) return baseSlot
+    var list = displayItems
+    var icons = 0, rules = 0
+    for (var i = 0; i < list.length; i++) {
+      var it = list[i]
+      if (Util.isPlainObject(it) && (it.spacer === true || it.__divider === true)) rules++
+      else icons++
+    }
+    if (icons === 0) return baseSlot
+    var borders = vertical ? Border.top(dockBorder) + Border.bottom(dockBorder)
+                           : Border.left(dockBorder) + Border.right(dockBorder)
+    var avail = availableMain - edgeGap * 2 - glowMainExtra
+    var fixed = borders + pad * 2 + rules * ruleWidth + Math.max(0, list.length - 1) * gap
+    var z = magnify ? zoom : 0
+    var s = (avail - fixed) / icons
+    if (z > 0 && s * z / 2 > pad) s = (avail - fixed + 2 * pad) / (icons + z)
+    s = Math.floor(s)
+    return Math.max(minSlot, Math.min(baseSlot, s))
+  }
+  readonly property int slot: fittedSlot
+  // True while the icons are shrunk to fit; the settings popup says so.
+  readonly property bool fitted: slot < baseSlot
+
+  // ------------------------------------------------------------ monitors
+  //
+  // `monitors`: "all" (default) puts a hotspot and a dock on every output;
+  // "focused" only on the monitor with keyboard focus; an array of output
+  // names (["DP-1"]) only on those. An array naming no connected output falls
+  // back to all of them, so a stale name can never make the dock vanish.
+  readonly property var monitorsSetting: config.monitors
+  function screenAllowed(name) {
+    var m = root.monitorsSetting
+    if (Array.isArray(m)) {
+      var wanted = m.map(function(x) { return String(x) })
+      var screens = Quickshell.screens || []
+      var anyConnected = false
+      for (var i = 0; i < screens.length; i++)
+        if (wanted.indexOf(String(screens[i].name || "")) >= 0) { anyConnected = true; break }
+      return !anyConnected || wanted.indexOf(name) >= 0
+    }
+    if (String(m || "") === "focused") {
+      var f = Hyprland.focusedMonitor
+      return !f || String(f.name || "") === name
+    }
+    return true
+  }
 
   // Glyph ink is normalized to this fraction of the slot (see DockItem).
   readonly property real glyphInkTarget: fraction("glyphScale", glyphInkTargetDefault) > 0 ? fraction("glyphScale", glyphInkTargetDefault) : glyphInkTargetDefault
@@ -1085,7 +1549,15 @@ Item {
   // fisheye icons lift into that same band, so the cross dimension grows by
   // the maximum lift too — the largest scaled icon plus its rise.
   readonly property int zoomOverflow: Math.round(slot * zoom * (0.5 + zoomRaise)) + Style.space(4)
-  readonly property int labelHeight: Math.round(Style.font.bodySmall + Style.spacing.sm * 2 + Style.space(2))
+  // Hover label: `labelSize` "small" / "normal" (default) / "large", and
+  // `labelStyle` "pill" (default, a boxed label) or "plain" (bare text
+  // with an outline, for a lighter look).
+  readonly property int labelFont: {
+    var v = String(config.labelSize || "")
+    return v === "small" ? Style.font.caption : v === "large" ? Style.font.body : Style.font.bodySmall
+  }
+  readonly property bool labelPlain: String(config.labelStyle || "") === "plain"
+  readonly property int labelHeight: Math.round(labelFont + Style.spacing.sm * 2 + Style.space(2))
   readonly property int labelBand: !labels ? zoomOverflow
     : vertical ? Style.space(labelBandVerticalBase) + Style.spacing.sm + zoomOverflow
                : labelHeight + Style.spacing.sm + zoomOverflow
@@ -1142,13 +1614,21 @@ Item {
       cross: Math.round(labelBand + cardCross + edgeGap)
     }
   }
-  readonly property int reserveMain: settingsOpen ? Math.max(0, windowAxesAt(Style.space(iconSizeMax), root.zoom).main - windowAxesAt(root.slot, root.zoom).main) : 0
+  readonly property int reserveMain: settingsOpen ? Math.max(0, windowAxesAt(Math.max(root.slot, Style.space(iconSizeMax)), root.zoom).main - windowAxesAt(root.slot, root.zoom).main) : 0
   readonly property int reserveCross: settingsOpen ? Math.max(0, windowAxesAt(Style.space(iconSizeMax), root.zoomMax).cross - windowAxesAt(root.slot, root.zoom).cross) : 0
   readonly property int windowCross: labelBand + cardCross + edgeGap + glowCrossExtra
   // Glow room rides along on the main axis too (whichever flanks need it).
   readonly property int windowMain: cardMain + (labels && !vertical ? Style.space(240) : 0) + glowMainExtra
-  readonly property int windowWidth: vertical ? windowCross + reserveCross : windowMain + reserveMain
-  readonly property int windowHeight: vertical ? windowMain + reserveMain : windowCross + reserveCross
+  // A layer surface longer than its output is never useful (the extra is
+  // off-screen) and invites the compositor to misplace it, so the main axis
+  // stops at the shortest monitor. Only the click-through label slack and
+  // the settings-popup reserve are ever trimmed by this — fitToScreen keeps
+  // the card itself inside.
+  readonly property int windowMainCapped: availableMain > 0
+    ? Math.min(windowMain + reserveMain, Math.max(cardMain, availableMain))
+    : windowMain + reserveMain
+  readonly property int windowWidth: vertical ? windowCross + reserveCross : windowMainCapped
+  readonly property int windowHeight: vertical ? windowMainCapped : windowCross + reserveCross
 
   // Where along the cross axis, in window coordinates, the card's edge
   // strip and the card itself begin. Pillars against the first edge sit at
@@ -1245,7 +1725,10 @@ Item {
   readonly property string targetScreen: {
     if (root.activeScreen !== "") return root.activeScreen
     var focused = Hyprland.focusedMonitor
-    return focused ? String(focused.name || "") : ""
+    var name = focused ? String(focused.name || "") : ""
+    // A focused monitor the dock is not allowed on (see `monitors`) names no
+    // target, so a summon shows the dock on the monitors it does live on.
+    return name !== "" && root.screenAllowed(name) ? name : ""
   }
 
   // Held open by IPC rather than by the pointer.
@@ -1293,70 +1776,180 @@ Item {
 
   // --------------------------------------------------------- intelli-hide
   //
-  // dash2dock's "dodge": keep the dock out of the way of windows. While
-  // enabled, the dock stays hidden if any window on its workspace overlays
-  // the card's area on screen (fullscreen windows always count). The check
-  // runs on a short poll — geometry arrives over Hyprland IPC, which has no
-  // reactive channel — and only while the dock is up or being hovered, so
-  // an idle dock costs nothing.
-
-  // The region of the target output that the card would cover when
-  // revealed: an edge band as thick as the card and its edge gap. Windows
-  // are checked against the *whole* band, not the card's exact main-axis
-  // span — a maximized window in Hyprland always covers the edge, and
-  // checking the precise card rect bought nothing but fiddly surface math.
-  // All coordinates are global compositor-layout units, the space Hyprland
-  // reports monitor and window geometry in.
-  function edgeStripRect(name) {
-    var monitors = Hyprland.monitors.values || []
-    var m = null
-    for (var i = 0; i < monitors.length; i++) {
-      if (String(monitors[i].name || "") === name) { m = monitors[i]; break }
+  // "dodge": while the target monitor's active workspace is showing a
+  // fullscreen window (a game, a video), brushing the screen edge does not
+  // pop the dock over it. An IPC summon (`show` / `toggle`) still works.
+  //
+  // This is deliberately event-driven rather than a geometry poll.
+  // HyprlandWorkspace.hasFullscreen is kept current by Hyprland's own event
+  // stream, and is also true for a *maximized* window (Hyprland fullscreen
+  // mode 1). A maximized window only covers the work area, so it must not
+  // lock the dock out: each toplevel's IPC `fullscreen` field tells the two
+  // apart (bit 2 = real fullscreen). lastIpcObject is only refreshed on
+  // request, so a `fullscreen` event asks for a refresh; until it lands
+  // (or when the field is unknown) the workspace flag alone decides, which
+  // errs toward staying out of the way.
+  readonly property bool dodgeBlocked: {
+    if (!root.dodge || !root.autohide) return false
+    var m = root.hyprMonitor(root.targetScreen)
+    var ws = m ? m.activeWorkspace : null
+    if (!ws || !ws.hasFullscreen) return false
+    var tops = ws.toplevels ? (ws.toplevels.values || []) : []
+    if (tops.length === 0) return true
+    for (var i = 0; i < tops.length; i++) {
+      var ipc = tops[i].lastIpcObject
+      var fs = ipc ? ipc.fullscreen : undefined
+      // Older Hyprland reported a bare boolean; newer an enum bitmask.
+      if (fs === undefined || fs === null || fs === true) return true
+      if (typeof fs === "number" && (fs & 2) !== 0) return true
     }
-    if (!m) return null
-    var thick = root.edgeGap + root.cardCross + 2
-    if (root.edge === "bottom") return { x: m.x, y: m.y + m.height - thick, width: m.width, height: thick }
-    if (root.edge === "top")    return { x: m.x, y: m.y, width: m.width, height: thick }
-    if (root.edge === "right")  return { x: m.x + m.width - thick, y: m.y, width: thick, height: m.height }
-    return { x: m.x, y: m.y, width: thick, height: m.height }
+    return false
   }
 
-  // The dock window's on-screen rect (global compositor-layout units), as
-  // the layer would place it for the current edge/align/fullWidth and window
-  // size. Hyprland reports window layer geometry in these units; QML exposes
-  // the window's width/height but not x/y, so the anchor math mirrors the
-  // layer-shell rules instead of reading them.
-  function windowScreenRect(name) {
-    var monitors = Hyprland.monitors.values || []
-    var m = null
-    for (var i = 0; i < monitors.length; i++) {
-      if (String(monitors[i].name || "") === name) { m = monitors[i]; break }
+  // Window geometry and fullscreen state come from each toplevel's
+  // lastIpcObject, which Hyprland only re-sends when asked. Events that can
+  // move a window over (or off) the dock ask for a refresh, debounced so a
+  // burst of them (a workspace switch fires several) costs one request.
+  readonly property var ipcRefreshEvents: ({
+    openwindow: true, closewindow: true, movewindow: true, movewindowv2: true,
+    changefloatingmode: true, fullscreen: true, workspace: true, workspacev2: true,
+    focusedmon: true, focusedmonv2: true, activewindowv2: true, monitoradded: true,
+    monitorremoved: true, togglegroup: true, moveintogroup: true, moveoutofgroup: true
+  })
+
+  Connections {
+    target: Hyprland
+    function onRawEvent(event) {
+      if (!event) return
+      if (event.name === "fullscreen" && root.dodge) ipcRefresh.restart()
+      else if (root.intelliHideOn && root.ipcRefreshEvents[event.name] === true) ipcRefresh.restart()
     }
+  }
+
+  Timer {
+    id: ipcRefresh
+    interval: 60
+    onTriggered: Hyprland.refreshToplevels()
+  }
+
+  // ----------------------------------------------------------- intelli-hide
+  //
+  // `intellihide` (opt-in): the dash-to-dock behaviour. With auto-hide on,
+  // the dock stays up on the monitor in use while no window on its workspace
+  // covers the dock's area, slides away as soon as one does, and the edge
+  // still reveals it on demand. A fullscreen or maximized window always
+  // counts as covering it.
+  readonly property bool intellihide: flag("intellihide", false)
+  readonly property bool intelliHideOn: intellihide && autohide && active
+
+  // Hyprland sends no event while a floating window is dragged or resized,
+  // so a slow poll backs up the events above. Paused while the pointer is on
+  // the dock (it is open regardless) and whenever the feature is off. The
+  // monitor refresh keeps the reserved area (the bar) current.
+  Timer {
+    interval: 1000
+    repeat: true
+    running: root.intelliHideOn && !root.pointerInside
+    triggeredOnStart: true
+    onTriggered: {
+      Hyprland.refreshToplevels()
+      Hyprland.refreshMonitors()
+    }
+  }
+
+  // The dock card's on-screen rect on a named output, edge strip included,
+  // in global layout units. Mirrors how the layer surface lands: inside the
+  // area other surfaces (the bar) have not reserved, offset along the edge
+  // per `align` / `fullWidth`.
+  function cardScreenRect(name) {
+    var m = root.screenRect(name)
+    if (!m) return null
+    var hm = root.hyprMonitor(name)
+    var r = hm && hm.lastIpcObject ? hm.lastIpcObject.reserved : null
+    // IPC lists arrive as Qt sequence wrappers, not JS arrays (Array.isArray
+    // is false for them), so test the shape rather than the type.
+    var res = (r && r.length === 4) ? [Number(r[0]), Number(r[1]), Number(r[2]), Number(r[3])] : [0, 0, 0, 0]
+    if (!res.every(isFinite)) res = [0, 0, 0, 0]
+    var ax = m.x + res[0], ay = m.y + res[1]
+    var aw = m.width - res[0] - res[2], ah = m.height - res[1] - res[3]
+    var mainLen = root.vertical ? ah : aw
+    var thick = root.edgeGap + root.cardCross
+    var len = root.fullWidth ? Math.max(root.cardMain, mainLen - root.edgeGap * 2) : root.cardMain
+    var off = root.fullWidth ? Math.round((mainLen - len) / 2)
+      : root.align === "start" ? root.edgeGap
+      : root.align === "end" ? mainLen - root.edgeGap - len
+      : Math.round((mainLen - len) / 2)
+    if (root.edge === "bottom") return { x: ax + off, y: ay + ah - thick, width: len, height: thick }
+    if (root.edge === "top")    return { x: ax + off, y: ay, width: len, height: thick }
+    if (root.edge === "right")  return { x: ax + aw - thick, y: ay + off, width: thick, height: len }
+    return                             { x: ax, y: ay + off, width: thick, height: len }
+  }
+
+  // True when a window on the output's active workspace overlaps the dock.
+  function screenCovered(name) {
+    var rect = root.cardScreenRect(name)
+    var hm = root.hyprMonitor(name)
+    var ws = hm ? hm.activeWorkspace : null
+    if (!rect || !ws) return false
+    if (ws.hasFullscreen) return true
+    var tops = ws.toplevels ? (ws.toplevels.values || []) : []
+    for (var i = 0; i < tops.length; i++) {
+      var ipc = tops[i].lastIpcObject
+      if (!ipc || ipc.hidden === true || ipc.mapped === false) continue
+      var at = ipc.at, size = ipc.size
+      if (!at || !size || at.length < 2 || size.length < 2) continue
+      var x = Number(at[0]), y = Number(at[1]), w = Number(size[0]), h = Number(size[1])
+      if (!(w > 0 && h > 0)) continue
+      if (x < rect.x + rect.width && x + w > rect.x && y < rect.y + rect.height && y + h > rect.y)
+        return true
+    }
+    return false
+  }
+
+  function hyprMonitor(name) {
+    var monitors = Hyprland.monitors.values || []
+    for (var i = 0; i < monitors.length; i++)
+      if (String(monitors[i].name || "") === name) return monitors[i]
+    return null
+  }
+
+  // Logical (scale-adjusted) geometry of a named output, in the global
+  // compositor-layout units that layer surfaces and window positions use.
+  // HyprlandMonitor.width/height are the *physical* mode, which on a scaled
+  // display (1.25x, 2x...) would put every derived rect off-screen; the
+  // ShellScreen for the same output carries the logical size.
+  function screenRect(name) {
+    var screens = Quickshell.screens || []
+    for (var i = 0; i < screens.length; i++) {
+      var s = screens[i]
+      if (String(s.name || "") === name) return { x: s.x, y: s.y, width: s.width, height: s.height }
+    }
+    return null
+  }
+
+  // The dock window's on-screen origin (global compositor-layout units), as
+  // the layer would place it for the current edge/align/fullWidth and window
+  // size. QML exposes the window's width/height but not x/y, so the anchor
+  // math mirrors the layer-shell rules instead of reading them.
+  function windowScreenRect(name) {
+    var m = root.screenRect(name)
     if (!m) return null
     var horizontal = root.edge === "bottom" || root.edge === "top"
     var mainLen = horizontal ? m.width : m.height
-    var crossLen = horizontal ? m.height : m.width
     var winMainLen = horizontal ? root.windowWidth : root.windowHeight
     var winCrossLen = horizontal ? root.windowHeight : root.windowWidth
     if (root.fullWidth) winMainLen = mainLen
     var mainPos = root.align === "start" ? 0
       : root.align === "end" ? mainLen - winMainLen
       : Math.round((mainLen - winMainLen) / 2)
-    if (root.edge === "bottom") return { x: m.x + mainPos, y: m.y + crossLen - winCrossLen }
+    if (root.edge === "bottom") return { x: m.x + mainPos, y: m.y + m.height - winCrossLen }
     if (root.edge === "top")    return { x: m.x + mainPos, y: m.y }
     if (root.edge === "right")  return { x: m.x + m.width - winCrossLen, y: m.y + mainPos }
     return                           { x: m.x, y: m.y + mainPos }
   }
 
-  // Ground-truth monitor rect (global compositor-layout units) for a named
-  // output, for positioning the settings popup on screen.
-  function monitorRect(name) {
-    var monitors = Hyprland.monitors.values || []
-    for (var i = 0; i < monitors.length; i++) {
-      if (String(monitors[i].name || "") === name) return monitors[i]
-    }
-    return null
-  }
+  // Logical monitor rect for a named output, for sizing the settings popup.
+  function monitorRect(name) { return root.screenRect(name) }
 
   // The card's thickness at a given icon slot (i.e. its extent on the cross
   // axis, the direction it reaches in from the screen edge). The slider can
@@ -1366,52 +1959,6 @@ Item {
     return (vertical ? Border.left(dockBorder) + Border.right(dockBorder)
                      : Border.top(dockBorder) + Border.bottom(dockBorder))
          + 2 * pad + s
-  }
-
-  property bool dodgeBlocked: false
-
-  function rectsOverlap(r1, r2) {
-    return !(r2.x >= r1.x + r1.width || r2.x + r2.width <= r1.x
-          || r2.y >= r1.y + r1.height || r2.y + r2.height <= r1.y)
-  }
-
-  function dodgeBlockedNow() {
-    if (!root.dodge || !autohide) return false
-    var rect = root.edgeStripRect(root.targetScreen)
-    if (!rect) return false
-    var monName = root.targetScreen
-    if (!monName) return false
-    var monitors = Hyprland.monitors.values || []
-    var screen = null
-    for (var i = 0; i < monitors.length; i++)
-      if (String(monitors[i].name || "") === monName) { screen = monitors[i]; break }
-    if (!screen || !screen.activeWorkspace) return false
-    var wsId = screen.activeWorkspace.id
-    var tops = Hyprland.toplevels.values || []
-    for (var j = 0; j < tops.length; j++) {
-      var t = tops[j]
-      if (t.workspace && wsId !== undefined && t.workspace.id !== wsId) continue
-      var ipc = t.lastIpcObject || {}
-      if (ipc.fullscreen === true) return true
-      var x = Number(ipc.x), y = Number(ipc.y), w = Number(ipc.width), h = Number(ipc.height)
-      if (w > 0 && h > 0 && isFinite(x) && isFinite(y)
-          && root.rectsOverlap({ x: x, y: y, width: w, height: h }, rect)) return true
-    }
-    return false
-  }
-
-  Timer {
-    id: dodgeTimer
-    interval: dodgePollInterval
-    repeat: true
-    // Only poll while the answer can change anything: the dock is idle and
-    // closed with nothing hovering it, no window appearing or moving over the
-    // edge can reveal it. `triggeredOnStart` makes the first check land as
-    // soon as the pointer arrives rather than up to 150 ms later.
-    running: root.dodge && autohide
-      && (root.revealed || hotspotHovers > 0 || dockHovers > 0)
-    triggeredOnStart: true
-    onTriggered: root.dodgeBlocked = root.dodgeBlockedNow()
   }
 
   onDodgeBlockedChanged: {
@@ -1434,6 +1981,284 @@ Item {
     hideTimer.stop()
     held = false
     revealed = false
+  }
+
+  // ------------------------------------------------------- launch feedback
+  //
+  // A click that launches an app gets no answer until its window maps, which
+  // for a slow starter is long enough to click again and get two windows.
+  // The launched item pulses until a window of it appears (DockItem clears
+  // the mark) or launchTimeoutMs passes. `launchFeedback: false` turns it off.
+  readonly property bool launchFeedback: flag("launchFeedback", true)
+  // Live window thumbnails in the right-click menu (see ContextMenu).
+  readonly property bool previews: flag("previews", true)
+  readonly property int launchTimeoutMs: 15000
+  property var launching: ({})   // itemKey -> Date.now() at launch
+
+  function itemKey(item) {
+    if (!Util.isPlainObject(item)) return ""
+    if (item.desktop) return "d:" + String(item.desktop).replace(/\.desktop$/, "").toLowerCase()
+    if (item.appId !== undefined) return "a:" + JSON.stringify(item.appId).toLowerCase()
+    if (item.exec) return "e:" + String(item.exec)
+    return ""
+  }
+
+  function markLaunching(item) {
+    if (!root.launchFeedback) return
+    var key = root.itemKey(item)
+    if (!key) return
+    var next = {}
+    for (var k in root.launching) next[k] = root.launching[k]
+    next[key] = Date.now()
+    root.launching = next
+  }
+
+  function clearLaunching(item) {
+    var key = root.itemKey(item)
+    if (!key || root.launching[key] === undefined) return
+    var next = {}
+    for (var k in root.launching) if (k !== key) next[k] = root.launching[k]
+    root.launching = next
+  }
+
+  function isLaunching(item) {
+    var key = root.itemKey(item)
+    return key !== "" && root.launching[key] !== undefined
+  }
+
+  Timer {
+    interval: 1000
+    repeat: true
+    running: Object.keys(root.launching).length > 0
+    onTriggered: {
+      var now = Date.now()
+      var next = {}
+      var changed = false
+      for (var k in root.launching) {
+        if (now - root.launching[k] < root.launchTimeoutMs) next[k] = root.launching[k]
+        else changed = true
+      }
+      if (changed) root.launching = next
+    }
+  }
+
+  // ---------------------------------------------------------------- urgent
+  //
+  // A window that asks for attention (Hyprland's urgent flag: a terminal bell,
+  // a chat ping on an unfocused window) makes its icon bounce, like the macOS
+  // dock. `attention: false` turns it off.
+  readonly property bool attention: flag("attention", true)
+
+  // Hyprland's `urgent` event, tracked here: Quickshell 0.3's own
+  // HyprlandToplevel.urgent never turns on for it. An address stays urgent
+  // until that window is focused or closes. Addresses are kept without the
+  // 0x prefix, as the events carry them.
+  property var urgentAddrs: ({})
+  function normAddr(a) { return String(a || "").replace(/^0x/, "").toLowerCase() }
+  function setUrgent(addr, on) {
+    addr = normAddr(addr)
+    if (!addr || (root.urgentAddrs[addr] === true) === on) return
+    var next = {}
+    for (var k in root.urgentAddrs) if (k !== addr) next[k] = true
+    if (on) next[addr] = true
+    root.urgentAddrs = next
+  }
+  Connections {
+    target: Hyprland
+    function onRawEvent(event) {
+      if (!event) return
+      var n = event.name
+      if (n === "urgent") root.setUrgent(String(event.data || ""), true)
+      else if (n === "activewindowv2" || n === "closewindow")
+        root.setUrgent(String(event.data || "").split(",")[0], false)
+    }
+  }
+
+  readonly property var urgentWindows: {
+    if (!root.attention) return []
+    var addrs = root.urgentAddrs
+    var out = []
+    var hts = Hyprland.toplevels.values || []
+    for (var i = 0; i < hts.length; i++) {
+      var ht = hts[i]
+      if (ht.wayland && (ht.urgent === true || addrs[root.normAddr(ht.address)] === true)) out.push(ht.wayland)
+    }
+    return out
+  }
+
+  function anyUrgent(wins) {
+    if (!wins || wins.length === 0 || root.urgentWindows.length === 0) return false
+    for (var i = 0; i < wins.length; i++)
+      if (root.urgentWindows.indexOf(wins[i]) >= 0) return true
+    return false
+  }
+
+  // ---------------------------------------------------- notification badges
+  //
+  // The shell's notification daemon keeps its state in
+  // ~/.local/state/omarchy/notifications/: live.json (cards on screen) and
+  // history.json (closed ones, with why they closed). A badge counts, per
+  // app, the cards still on screen plus the ones that timed out unread,
+  // since the dock started or since that app was last focused — whichever is
+  // later. Dismissed or clicked notifications were seen, so they never
+  // count. Matching is by the notification's app name or icon against the
+  // item's label, desktop entry name, desktop id and window class.
+  // `notificationBadges: false` turns it off.
+  readonly property bool notificationBadges: flag("notificationBadges", true)
+  readonly property string notifDir: root.homeDir + "/.local/state/omarchy/notifications"
+  readonly property real startedAt: Date.now() / 1000
+  property var notifLive: []
+  property var notifHistory: []
+  property var notifSeen: ({})   // canonical app key -> seconds
+
+  function parseNotif(raw) {
+    try {
+      var v = JSON.parse(String(raw || "[]"))
+      return Array.isArray(v) ? v : []
+    } catch (e) {
+      return []
+    }
+  }
+
+  FileView {
+    path: root.notificationBadges ? root.notifDir + "/live.json" : ""
+    watchChanges: true
+    printErrors: false
+    onLoaded: root.notifLive = root.parseNotif(text())
+    onFileChanged: reload()
+  }
+
+  FileView {
+    path: root.notificationBadges ? root.notifDir + "/history.json" : ""
+    watchChanges: true
+    printErrors: false
+    onLoaded: root.notifHistory = root.parseNotif(text())
+    onFileChanged: reload()
+  }
+
+  function canonKey(s) { return String(s || "").trim().toLowerCase() }
+
+  // Unread notifications as [{ keys: [app, icon], ts }]: cards still on
+  // screen (unless their app was focused after they arrived), plus cards
+  // that timed out unread after the dock started and after their app was
+  // last focused.
+  readonly property var notifUnread: {
+    if (!root.notificationBadges) return []
+    var seen = root.notifSeen
+    var out = []
+    function take(e, timedOutOnly) {
+      if (!e || typeof e !== "object") return
+      if (timedOutOnly && e.closed_reason !== "expired") return
+      var keys = []
+      var a = root.canonKey(e.app), ic = root.canonKey(e.appIcon)
+      if (a) keys.push(a)
+      if (ic && ic !== a) keys.push(ic)
+      if (keys.length === 0) return
+      var ts = Number(e.ts) || 0
+      var since = timedOutOnly ? root.startedAt : 0
+      for (var j = 0; j < keys.length; j++)
+        if (seen[keys[j]] !== undefined && seen[keys[j]] > since) since = seen[keys[j]]
+      if (ts <= since) return
+      out.push({ keys: keys, ts: ts })
+    }
+    var i
+    for (i = 0; i < root.notifLive.length; i++) take(root.notifLive[i], false)
+    for (i = 0; i < root.notifHistory.length; i++) take(root.notifHistory[i], true)
+    return out
+  }
+
+  // The names a notification might use for this item.
+  function itemNames(item, entry) {
+    var names = []
+    function push(v) {
+      var c = root.canonKey(v)
+      if (c && names.indexOf(c) < 0) names.push(c)
+      var tail = c.lastIndexOf(".") >= 0 ? c.slice(c.lastIndexOf(".") + 1) : ""
+      if (tail && names.indexOf(tail) < 0) names.push(tail)
+    }
+    if (!Util.isPlainObject(item)) return names
+    if (item.label) push(item.label)
+    if (item.desktop) push(String(item.desktop).replace(/\.desktop$/, ""))
+    if (item.appId !== undefined) {
+      var ids = Array.isArray(item.appId) ? item.appId : [item.appId]
+      for (var i = 0; i < ids.length; i++) push(ids[i])
+    }
+    if (entry) {
+      push(entry.name)
+      push(String(entry.id || "").replace(/\.desktop$/, ""))
+      if (entry.startupClass) push(entry.startupClass)
+      if (entry.icon && String(entry.icon).charAt(0) !== "/") push(entry.icon)
+    }
+    return names
+  }
+
+  function badgeCount(item, entry) {
+    if (!root.notificationBadges || !Util.isPlainObject(item)) return 0
+    if (item.spacer === true || item.__divider === true || item.showApps === true || item.trash === true) return 0
+    var unread = root.notifUnread
+    if (unread.length === 0) return 0
+    var names = root.itemNames(item, entry)
+    var total = 0
+    for (var i = 0; i < unread.length; i++) {
+      var keys = unread[i].keys
+      for (var k = 0; k < keys.length; k++)
+        if (names.indexOf(keys[k]) >= 0) { total++; break }
+    }
+    return total
+  }
+
+  function markSeen(names) {
+    if (!names || names.length === 0) return
+    var now = Date.now() / 1000
+    var next = {}
+    for (var k in root.notifSeen) next[k] = root.notifSeen[k]
+    for (var i = 0; i < names.length; i++) next[names[i]] = now
+    root.notifSeen = next
+  }
+
+  // Focusing an app reads its notifications.
+  Connections {
+    target: ToplevelManager
+    function onActiveToplevelChanged() {
+      var t = ToplevelManager.activeToplevel
+      if (!t || !root.notificationBadges) return
+      var id = String(t.appId || "")
+      if (!id) return
+      root.markSeen(root.itemNames({ appId: id, label: "" }, running.entryFor(id)))
+    }
+  }
+
+  // ----------------------------------------------------------------- trash
+  //
+  // The trash item shows full or empty, watched live through the XDG trash
+  // folder rather than polled.
+  readonly property bool hasTrashItem: {
+    for (var i = 0; i < items.length; i++)
+      if (Util.isPlainObject(items[i]) && items[i].trash === true) return true
+    return false
+  }
+
+  FolderListModel {
+    id: trashFolder
+    folder: root.hasTrashItem ? "file://" + root.homeDir + "/.local/share/Trash/files" : ""
+    showDirs: true
+    showDotAndDotDot: false
+    showHidden: true
+    showFiles: true
+  }
+
+  readonly property bool trashFull: root.hasTrashItem && trashFolder.count > 0
+
+  // --------------------------------------------------- running-app scope
+  //
+  // `isolate`: "none" (default) counts every window; "workspace" only those
+  // on the active workspace of the monitor the dock is on; "monitor" only
+  // those on any workspace of that monitor. Applies to the running section,
+  // the running dots and window counts, and to what a click focuses — so an
+  // app with no window here launches a new one, as dash-to-dock does.
+  readonly property string isolate: {
+    var v = String(config.isolate || "").toLowerCase()
+    return (v === "workspace" || v === "monitor") ? v : "none"
   }
 
   // ------------------------------------------------------------ app helpers
@@ -1484,9 +2309,10 @@ Item {
   function activate(item, entry) {
     if (!Util.isPlainObject(item)) return
 
-    if (item.showApps === true) { Util.execDetached("omarchy menu summon apps"); return }
+    if (item.showApps === true) { root.openApps(); return }
     if (item.trash === true) { Util.execDetached("xdg-open trash:///"); return }
 
+    root.markSeen(root.itemNames(item, entry))
     var wins = root.windowsFor(item)
     if (wins.length > 0) {
       var act = ToplevelManager.activeToplevel
@@ -1502,8 +2328,9 @@ Item {
 
   function launchNew(item, entry) {
     if (!Util.isPlainObject(item)) return
-    if (item.showApps === true) { Util.execDetached("omarchy menu summon apps"); return }
+    if (item.showApps === true) { root.openApps(); return }
     if (item.trash === true) { Util.execDetached("xdg-open trash:///"); return }
+    root.markLaunching(item)
     if (item.exec) { Util.execDetached(String(item.exec)); return }
     if (entry && root.shell && root.shell.appLibrary) {
       root.shell.appLibrary.launch(entry.id, entry.name)
@@ -1528,6 +2355,7 @@ Item {
 
   function runDesktopAction(entry, action) {
     if (!action || !action.command || action.command.length < 1) return
+    if (entry) root.markLaunching({ desktop: String(entry.id || "") })
     var argv = ["uwsm-app", "--"]
     for (var i = 0; i < action.command.length; i++) argv.push(String(action.command[i]))
     var spec = { command: argv }
@@ -1615,7 +2443,7 @@ Item {
       required property var modelData
 
       screen: modelData
-      visible: root.active
+      visible: root.active && root.screenAllowed(String(modelData.name || ""))
       color: "transparent"
       // Reserve nothing, but respect what others reserve: the bar's
       // exclusive zone pushes the zone (and the dock) off the bar, so a
@@ -1646,16 +2474,11 @@ Item {
 
       implicitWidth:  root.vertical ? root.hotspotHeight : (span ? modelData.width : root.cardMain)
       implicitHeight: root.vertical ? (span ? modelData.height : root.cardMain) : root.hotspotHeight
-      // Bind the size explicitly: layer-shell surfaces pick up their size at
-      // map time from implicit sizes, but don't re-read later implicit
-      // changes. An explicit width/height tracks every item-set settle, so
-      // the trigger zone hugs the card as it grows or shrinks. When the zone
-      // spans, it is pinned to the output's own length rather than left
-      // `undefined` — an unbound number in a real binding is a NaN waiting
-      // to happen, and the two side anchors agree with the output length
-      // anyway.
-      width:  root.vertical ? root.hotspotHeight : (span ? modelData.width : root.cardMain)
-      height: root.vertical ? (span ? modelData.height : root.cardMain) : root.hotspotHeight
+      // Sized through implicitWidth/implicitHeight only: Quickshell 0.3
+      // deprecates setting a window's width/height (one warning per window
+      // per change) and re-reads implicit sizes live, so the zone still hugs
+      // the card as it grows or shrinks. When the zone spans, it takes the
+      // output's own length, which the two side anchors agree with anyway.
 
       // The handler needs an Item to attach to; a pointer handler parented
       // straight to the window never receives anything.
@@ -1696,9 +2519,12 @@ Item {
       // pin only applies to the monitor being used: with several monitors an
       // idle secondary output still auto-hides under its own empty workspace,
       // while the empty workspace you actually engage keeps its launcher up.
-      readonly property bool pinnedOpen: root.showWhenEmpty
-        && root.screenEmpty(screenName)
-        && (root.targetScreen === "" || root.targetScreen === screenName)
+      readonly property bool onTarget: root.targetScreen === "" || root.targetScreen === screenName
+      // Intelli-hide: up while nothing covers the dock on this output.
+      readonly property bool intelliOpen: root.intelliHideOn && onTarget
+        && !root.screenCovered(screenName)
+      readonly property bool pinnedOpen: (root.showWhenEmpty
+        && root.screenEmpty(screenName) && onTarget) || intelliOpen
 
       // With several monitors the dock appears only on the one being asked
       // for; the empty-target case means we could not tell, so show it here
@@ -1707,7 +2533,7 @@ Item {
         || (root.revealed && (root.targetScreen === "" || root.targetScreen === screenName))
 
       screen: modelData
-      visible: root.active
+      visible: root.active && root.screenAllowed(screenName)
       color: "transparent"
       exclusionMode: ExclusionMode.Normal
       exclusiveZone: 0
@@ -1744,11 +2570,8 @@ Item {
 
       implicitWidth: root.windowWidth
       implicitHeight: root.windowHeight
-      // Same story as the hotspot: bind the size explicitly so the window
-      // follows every contentLength change instead of freezing at the size
-      // it had when it first mapped.
-      width: root.windowWidth
-      height: root.windowHeight
+      // Implicit size only, as for the hotspot: it tracks every
+      // contentLength change live without the deprecated width/height.
 
       // Input is confined to the card and the strip between it and the
       // edge. The label band and the empty length either side of the card
@@ -1761,10 +2584,24 @@ Item {
         height: hitArea.height
       }
 
-      // 0 = docked, 1 = parked off-screen.
-      property real slide: dockWindow.shown ? 0 : 1
+      // 0 = docked, 1 = parked off-screen. With revealStyle "fade" the card
+      // fades where it stands: the window parks in one step, but only once
+      // the fade-out has finished (and docks at once before a fade-in), so
+      // the dock is never caught half-way off the edge.
+      property bool fadeParked: !dockWindow.shown
+      onShownChanged: {
+        if (dockWindow.shown) { fadeParkTimer.stop(); dockWindow.fadeParked = false }
+        else fadeParkTimer.restart()
+      }
+      Timer {
+        id: fadeParkTimer
+        interval: root.revealFadeMs + 20
+        onTriggered: dockWindow.fadeParked = !dockWindow.shown
+      }
+      property real slide: (root.revealStyle === "fade" ? fadeParked : !dockWindow.shown) ? 1 : 0
       Behavior on slide {
-        NumberAnimation { duration: revealSlideDuration; easing.type: Easing.OutCubic }
+        enabled: root.revealStyle !== "fade"
+        NumberAnimation { duration: root.slideMs; easing.type: Easing.OutCubic }
       }
 
       // Parked = pushed out past its own edge. The start/end margins keep
@@ -1830,6 +2667,41 @@ Item {
         // instead of lagging behind them. The first stroke is centred on
         // the border line itself, so the light reads as coming FROM the
         // outline rather than sitting detached behind the card.
+        // Drop shadow (see shadowEnabled). Built like the glow: hollow 1px
+        // rings stepping out from the card's edge into the reserved room,
+        // each fainter than the last on a quadratic falloff — a soft shadow
+        // with no effect pass, and nothing drawn under the (translucent)
+        // card itself. Nudged a little toward the screen edge.
+        Item {
+          id: shadowLayers
+          readonly property int pad: root.glowRoom
+          readonly property int nudge: Math.max(1, Style.space(2))
+          visible: root.shadowEnabled && dockWindow.shown && pad > 0
+          z: -2
+          x: card.x + (root.vertical ? (root.edge === "right" ? nudge : -nudge) : 0)
+          y: card.y + (!root.vertical ? (root.edge === "bottom" ? nudge : -nudge) : 0)
+          width: card.width
+          height: card.height
+          opacity: card.opacity
+
+          Repeater {
+            model: shadowLayers.pad
+
+            Rectangle {
+              required property int index
+              readonly property real fall: 1 - index / shadowLayers.pad
+              x: -1 - index
+              y: -1 - index
+              width: parent.width + 2 + index * 2
+              height: parent.height + 2 + index * 2
+              radius: Math.max(0, root.cardRadius + 1 + index)
+              color: "transparent"
+              border.width: 1
+              border.color: Qt.rgba(0, 0, 0, Math.min(1, root.shadowStrength) * 0.65 * fall * fall)
+            }
+          }
+        }
+
         Item {
           id: glowLayers
           visible: root.glowEnabled && dockWindow.shown
@@ -1846,7 +2718,7 @@ Item {
           }
           opacity: card.opacity
           Behavior on opacity {
-            NumberAnimation { duration: 140; easing.type: Easing.OutCubic }
+            NumberAnimation { duration: root.fadeMs; easing.type: Easing.OutCubic }
           }
 
           // One 2px stroke per pixel-envelope step. `step` moves the ring
@@ -1904,7 +2776,7 @@ Item {
 
           opacity: dockWindow.shown ? 1 : 0
           Behavior on opacity {
-            NumberAnimation { duration: 140; easing.type: Easing.OutCubic }
+            NumberAnimation { duration: root.revealFadeMs; easing.type: Easing.OutCubic }
           }
 
           // The dock's own background dismisses the menu (the dock sits
@@ -1953,8 +2825,8 @@ Item {
         x: root.vertical ? across : along
         y: root.vertical ? along : across
         radius: Math.min(root.cardRadius, Math.round(root.labelHeight / 2))
-        color: Util.alpha(Commons.Color.background, 0.97)
-        borderSpec: root.tipBorder
+        color: root.labelPlain ? "transparent" : Util.alpha(Commons.Color.background, 0.97)
+        borderSpec: root.labelPlain ? Border.none() : root.tipBorder
 
         Text {
           id: tipText
@@ -1969,7 +2841,10 @@ Item {
 
           color: Commons.Color.tooltip.text
           font.family: Style.font.resolvedFamily
-          font.pixelSize: Style.font.bodySmall
+          font.pixelSize: root.labelFont
+          font.bold: root.labelPlain
+          style: root.labelPlain ? Text.Outline : Text.Normal
+          styleColor: Util.alpha(Commons.Color.background, 0.9)
         }
       }
     }
@@ -1984,6 +2859,14 @@ Item {
     target: "animated.dock"
 
     function show(): string { root.open(); return "ok" }
+    // The dock's app grid (or the shell's app menu, with appsMenu "omarchy").
+    function apps(): string { root.openApps(""); return "ok" }
+    function appsClose(): string { appGrid.close(); return "ok" }
+    function appsState(): string {
+      return JSON.stringify({ open: appGrid.open, screen: appGrid.screenName, query: appGrid.query,
+        count: appGrid.apps.length, selected: appGrid.selectedIndex,
+        first: appGrid.apps.slice(0, 5).map(function(a) { return a.id }) })
+    }
     function hide(): string { root.close(); return "ok" }
     function toggle(): string { if (root.revealed) root.close(); else root.open(); return "ok" }
 
@@ -2035,6 +2918,26 @@ Item {
         revealed: root.revealed,
         held: root.held,
         dodgeBlocked: root.dodgeBlocked,
+        fullscreen: (function() {
+          var m = root.hyprMonitor(root.targetScreen)
+          var ws = m ? m.activeWorkspace : null
+          if (!ws) return null
+          var tops = ws.toplevels ? (ws.toplevels.values || []) : []
+          return {
+            workspace: ws.id,
+            hasFullscreen: ws.hasFullscreen,
+            windows: tops.map(function(t) { return t.lastIpcObject ? t.lastIpcObject.fullscreen : null })
+          }
+        })(),
+        intellihide: root.intelliHideOn,
+        urgent: root.urgentWindows.map(function(t) { return String(t.appId || "") }),
+        launching: Object.keys(root.launching),
+        unread: root.notifUnread.length,
+        trashFull: root.trashFull,
+        slot: root.slot,
+        fitted: root.fitted,
+        covered: root.intelliHideOn ? root.screenCovered(root.targetScreen) : null,
+        cardRect: root.intelliHideOn ? root.cardScreenRect(root.targetScreen) : null,
         targetScreen: root.targetScreen,
         activeScreen: root.activeScreen,
         hovering: root.hotspotHovers > 0 || root.dockHovers > 0,
@@ -2078,6 +2981,7 @@ Item {
   }
 
   Component.onCompleted: {
+    syncExtras()
     evaluateConditions()
     if (!root.autohide) {
       held = true

@@ -43,6 +43,46 @@ Item {
   // This item's live windows, MRU-first. Empty for launch-only items.
   readonly property var wins: isRule ? [] : dock.windowsFor(modelData)
 
+  // Attention and launch state (see Dock.qml). A window of a launched item
+  // appearing ends its "starting…" pulse.
+  readonly property bool urgent: !isRule && dock.anyUrgent(wins)
+  readonly property bool launching: !isRule && wins.length === 0 && dock.isLaunching(modelData)
+  onWinsChanged: if (wins.length > 0) dock.clearLaunching(modelData)
+  // Unread notifications for this app.
+  readonly property int badge: isRule ? 0 : dock.badgeCount(modelData, entry)
+
+  // The focused app (one of its windows has keyboard focus).
+  readonly property bool focusedApp: !isRule && wins.length > 0 && dock.hasActiveWindow(modelData)
+
+  // Grow-in / shrink-away (Dock.animateIcons): a running-section icon whose
+  // app just opened starts at nothing and grows to full size; a ghost of
+  // one that just closed (__leaving) shrinks to nothing before the row
+  // closes up. Everything else sits at 1.
+  readonly property bool leaving: Util.isPlainObject(modelData) && modelData.__leaving === true
+  property real presence: 1
+  enabled: !leaving
+  NumberAnimation {
+    id: presenceAnim
+    target: cell
+    property: "presence"
+    duration: Math.max(1, cell.dock.animMs + 80)
+    easing.type: Easing.OutBack
+  }
+  Component.onCompleted: {
+    dock.registerCell(cell)
+    if (leaving) {
+      presenceAnim.easing.type = Easing.InCubic
+      presenceAnim.from = 1
+      presenceAnim.to = 0
+      presenceAnim.start()
+    } else if (isRunning && dock.claimArrival(modelData)) {
+      presence = 0
+      presenceAnim.from = 0
+      presenceAnim.to = 1
+      presenceAnim.start()
+    }
+  }
+
   readonly property bool isApps: Util.isPlainObject(modelData) && modelData.showApps === true
   readonly property bool isTrash: Util.isPlainObject(modelData) && modelData.trash === true
   readonly property bool isStatic: isApps || isTrash
@@ -62,7 +102,8 @@ Item {
   // on disk to point at.
   readonly property string glyph: {
     if (cell.isApps) return "󰀻"
-    if (cell.isTrash) return "󰋬"
+    // Full or empty, watched live (Dock.trashFull).
+    if (cell.isTrash) return dock.trashFull ? "󰩹" : "󰩺"
     return Util.isPlainObject(modelData) && modelData.glyph ? String(modelData.glyph) : ""
   }
 
@@ -114,14 +155,13 @@ Item {
   // states: mounting, config reloads and the plain 1.12 hover magnify.
   Behavior on x {
     enabled: !cell.dragged && !cell.dock.fishSmoothing && !cell.dock.fisheyeActive
-    NumberAnimation { duration: 140; easing.type: Easing.OutCubic }
+    NumberAnimation { duration: cell.dock.fadeMs; easing.type: Easing.OutCubic }
   }
   Behavior on y {
     enabled: !cell.dragged && !cell.dock.fishSmoothing && !cell.dock.fisheyeActive
-    NumberAnimation { duration: 140; easing.type: Easing.OutCubic }
+    NumberAnimation { duration: cell.dock.fadeMs; easing.type: Easing.OutCubic }
   }
 
-  Component.onCompleted: dock.registerCell(cell)
   Component.onDestruction: {
     dock.unregisterCell(cell)
     // A config reload can rebuild cells mid-drag; drop the drag rather
@@ -156,11 +196,39 @@ Item {
     readonly property real fishScale: cell.dock.fisheyeActive || cell.dock.fishSmoothing
       ? (cell.dock.smoothScale(cell.index) || 1.0) : 1.0
     scale: Math.max(cell.dock.fisheyeActive || cell.dock.fishSmoothing
-      ? fishScale : hoverScale, 1.0)
-    readonly property real growth: scale - 1.0
+      ? fishScale : hoverScale, 1.0) * cell.presence
+    readonly property real growth: Math.max(0, scale - 1.0)
 
-    // Cross-axis lift toward the screen edge, proportional to growth.
-    readonly property real rise: growth * cell.dock.slot * cell.dock.zoomRaise
+    // Cross-axis lift toward the screen edge, proportional to growth, plus
+    // the attention bounce while a window of this app is urgent.
+    property real bounce: 0
+    readonly property real rise: growth * cell.dock.slot * cell.dock.zoomRaise + bounce
+
+    // macOS-style attention bounce: hop out of the dock and drop back, with
+    // a rest between hops, for as long as the app wants attention. With
+    // reduced motion there is no hop; the accent ring below says it instead.
+    SequentialAnimation {
+      running: cell.urgent && !Style.reduceMotion && cell.dock.attention
+      loops: Animation.Infinite
+      onRunningChanged: if (!running) art.bounce = 0
+      NumberAnimation { target: art; property: "bounce"; to: cell.dock.slot * 0.4; duration: 230; easing.type: Easing.OutQuad }
+      NumberAnimation { target: art; property: "bounce"; to: 0; duration: 230; easing.type: Easing.InQuad }
+      NumberAnimation { target: art; property: "bounce"; to: cell.dock.slot * 0.15; duration: 130; easing.type: Easing.OutQuad }
+      NumberAnimation { target: art; property: "bounce"; to: 0; duration: 130; easing.type: Easing.InQuad }
+      PauseAnimation { duration: 700 }
+    }
+
+    // "Starting…": the artwork breathes until the app's first window maps.
+    // Reduced motion holds it dimmed instead.
+    property real pulse: 1
+    opacity: (cell.launching && Style.reduceMotion ? 0.55 : pulse) * Math.min(1, cell.presence * 1.5)
+    SequentialAnimation {
+      running: cell.launching && !Style.reduceMotion
+      loops: Animation.Infinite
+      onRunningChanged: if (!running) art.pulse = 1
+      NumberAnimation { target: art; property: "pulse"; to: 0.4; duration: 520; easing.type: Easing.InOutSine }
+      NumberAnimation { target: art; property: "pulse"; to: 1; duration: 520; easing.type: Easing.InOutSine }
+    }
     transformOrigin: Item.Center
     x: (cell.width - width) / 2 + (cell.dock.vertical ? (cell.dock.edge === "left" ? rise : -rise) : 0)
     y: (cell.height - height) / 2 + (!cell.dock.vertical ? (cell.dock.edge === "top" ? rise : -rise) : 0)
@@ -174,11 +242,11 @@ Item {
       NumberAnimation { duration: dock.animMs; easing.type: Easing.OutCubic }
     }
     Behavior on x {
-      enabled: !cell.dock.fisheyeActive && !cell.dock.fishSmoothing
+      enabled: !cell.dock.fisheyeActive && !cell.dock.fishSmoothing && !cell.urgent
       NumberAnimation { duration: dock.animMs; easing.type: Easing.OutCubic }
     }
     Behavior on y {
-      enabled: !cell.dock.fisheyeActive && !cell.dock.fishSmoothing
+      enabled: !cell.dock.fisheyeActive && !cell.dock.fishSmoothing && !cell.urgent
       NumberAnimation { duration: dock.animMs; easing.type: Easing.OutCubic }
     }
 
@@ -194,6 +262,28 @@ Item {
       borderSpec: Border.none()
     }
 
+    // Focus tile (focusHighlight "tile" / "both"): a faint accent tile behind
+    // the focused app's icon, over any ordinary tile.
+    Rectangle {
+      anchors.fill: parent
+      visible: cell.focusedApp
+        && (cell.dock.focusHighlight === "tile" || cell.dock.focusHighlight === "both")
+      radius: cell.dock.tiles ? cell.dock.tileRadiusPx : Math.round(width * 0.22)
+      color: Util.alpha(Commons.Color.accent, 0.18)
+      border.width: 1
+      border.color: Util.alpha(Commons.Color.accent, 0.35)
+    }
+
+    // Reduced-motion stand-in for the bounce: an accent ring round the slot.
+    Rectangle {
+      anchors.fill: parent
+      visible: cell.urgent && Style.reduceMotion && cell.dock.attention
+      radius: Math.max(cell.dock.tileRadiusPx, Math.round(width * 0.22))
+      color: "transparent"
+      border.width: Math.max(2, Style.space(2))
+      border.color: Commons.Color.urgent
+    }
+
     // Inside a tile the artwork sits inset; without one it uses the whole
     // slot as before.
     readonly property int box: Math.round(
@@ -204,7 +294,7 @@ Item {
       anchors.centerIn: parent
       text: cell.glyph
       color: iconHover.hovered ? Commons.Color.accent : cell.dock.glyphColor
-      Behavior on color { ColorAnimation { duration: 120 } }
+      Behavior on color { ColorAnimation { duration: cell.dock.fadeMs } }
       opacity: cell.dock.iconOpacity
       font.family: Style.font.resolvedFamily
       font.pixelSize: cell.dock.tiles
@@ -371,7 +461,7 @@ Item {
     readonly property bool shown: cell.isRunning && iconHover.hovered && !cell.dock.dragging
     visible: opacity > 0
     opacity: shown ? 1 : 0
-    Behavior on opacity { NumberAnimation { duration: 120 } }
+    Behavior on opacity { NumberAnimation { duration: cell.dock.fadeMs } }
 
     width: Math.max(15, Math.round(cell.dock.slot * 0.4))
     height: width
@@ -411,43 +501,111 @@ Item {
   }
 
   // The running indicator: lit for any item with a live window — pinned or
-  // not — in the theme accent. "dot" and "line" are the two shapes; "none"
-  // turns it off. A focused app's window lights it brighter. It sits inside
-  // the slot, on the side facing the screen edge, so lighting up never
-  // reflows the dock.
-  Rectangle {
-    readonly property bool line: cell.dock.runningIndicator === "line"
-    readonly property bool focused: cell.dock.hasActiveWindow(cell.modelData)
-    readonly property int along: line ? Math.round(cell.dock.slot * 0.38) : 6
+  // not. "dot", "line" and "dots" (one per window, up to three) are the
+  // shapes; "none" turns it off. Ink is the accent or the text colour
+  // (indicatorColor); it sits on the side facing the screen edge, or with
+  // indicatorPosition "inner" the side facing the desktop. The focused app
+  // lights brighter, and with focusHighlight "indicator"/"both" its mark
+  // stretches too. It lives inside the slot, so lighting up never reflows
+  // the dock.
+  Item {
+    id: indicator
+    readonly property string style: cell.dock.runningIndicator
+    readonly property bool line: style === "line"
+    readonly property bool stretch: cell.focusedApp
+      && (cell.dock.focusHighlight === "indicator" || cell.dock.focusHighlight === "both")
+    readonly property int marks: style === "dots" ? Math.min(3, cell.wins.length) : 1
+    readonly property int markAlong: line
+      ? Math.round(cell.dock.slot * (stretch ? 0.6 : 0.38))
+      : (style === "dots" ? 5 : (stretch ? 14 : 6))
     readonly property int across: line ? 2 : 3
-    visible: !cell.isRule && cell.dock.runningIndicator !== "none" && cell.wins.length > 0
+    readonly property int spacing: 3
+    readonly property int along: marks * markAlong + (marks - 1) * spacing
+    // Edge-facing side unless "inner".
+    readonly property bool farSide: cell.dock.indicatorInner
+      ? (cell.dock.edge === "bottom" || cell.dock.edge === "right")
+      : (cell.dock.edge === "top" || cell.dock.edge === "left")
+
+    visible: !cell.isRule && style !== "none" && cell.wins.length > 0
+    opacity: cell.presence
+    width:  cell.dock.vertical ? across : along
+    height: cell.dock.vertical ? along : across
     x: cell.dock.vertical
-      ? (cell.dock.edge === "left" ? 2 : parent.width - width - 2)
+      ? (farSide ? 2 : parent.width - width - 2)
       : Math.round((parent.width - width) / 2)
     y: cell.dock.vertical
       ? Math.round((parent.height - height) / 2)
-      : (cell.dock.edge === "top" ? 2 : parent.height - height - 2)
-    width:  cell.dock.vertical ? across : along
-    height: cell.dock.vertical ? along : across
-    radius: line ? 1 : 3
-    color: focused ? Commons.Color.accent : Util.alpha(Commons.Color.accent, 0.45)
-    Behavior on color { ColorAnimation { duration: 140 } }
+      : (farSide ? 2 : parent.height - height - 2)
+    Behavior on width { NumberAnimation { duration: cell.dock.fadeMs; easing.type: Easing.OutCubic } }
+    Behavior on height { NumberAnimation { duration: cell.dock.fadeMs; easing.type: Easing.OutCubic } }
+
+    Repeater {
+      model: indicator.marks
+      Rectangle {
+        required property int index
+        readonly property int offset: index * (indicator.markAlong + indicator.spacing)
+        x: cell.dock.vertical ? 0 : offset
+        y: cell.dock.vertical ? offset : 0
+        width:  cell.dock.vertical ? indicator.across : indicator.markAlong
+        height: cell.dock.vertical ? indicator.markAlong : indicator.across
+        radius: indicator.line ? 1 : Math.min(width, height) / 2
+        color: cell.focusedApp ? cell.dock.indicatorColor : Util.alpha(cell.dock.indicatorColor, 0.45)
+        Behavior on color { ColorAnimation { duration: cell.dock.fadeMs } }
+      }
+    }
+  }
+
+  // Unread-notification badge, top-right in the theme's urgent colour (the
+  // macOS place for it). Like the window count it yields to the pin badge.
+  Rectangle {
+    id: notifBadge
+    readonly property bool shown: !cell.isRule && cell.badge > 0 && !pinBadge.shown
+    visible: opacity > 0
+    opacity: shown ? 1 : 0
+    Behavior on opacity { NumberAnimation { duration: cell.dock.fadeMs } }
+
+    // badgeStyle "dot": a small plain dot, no number.
+    height: cell.dock.badgeDot ? Math.max(8, Math.round(cell.dock.slot * 0.22))
+                               : Math.max(14, Math.round(cell.dock.slot * 0.32))
+    width: cell.dock.badgeDot ? height
+      : Math.max(height, Math.round(notifText.implicitWidth + height * 0.45))
+    radius: height / 2
+    anchors.right: art.right
+    anchors.top: art.top
+    anchors.rightMargin: Math.round(-height * (cell.dock.badgeDot ? 0.05 : 0.2))
+    anchors.topMargin: Math.round(-height * (cell.dock.badgeDot ? 0.05 : 0.2))
+    color: cell.dock.badgeColor
+    border.width: 1
+    border.color: Commons.Color.popups.background
+
+    Text {
+      id: notifText
+      visible: !cell.dock.badgeDot
+      anchors.centerIn: parent
+      text: cell.badge > 99 ? "99+" : String(cell.badge)
+      color: Commons.Color.popups.background
+      font.family: Style.font.resolvedFamily
+      font.pixelSize: Math.round(parent.height * 0.68)
+      font.bold: true
+    }
   }
 
   // Count badge on grouped icons. It shares the top-right corner with the
-  // pin badge, which only exists on hover — so the count yields to it then.
+  // pin badge, which only exists on hover — so the count yields to it then —
+  // and moves to the top-left while a notification badge holds the corner.
   Rectangle {
     readonly property bool shown: !cell.isRule && cell.wins.length > 1 && !pinBadge.shown
     visible: opacity > 0
     opacity: shown ? 1 : 0
-    Behavior on opacity { NumberAnimation { duration: 120 } }
+    Behavior on opacity { NumberAnimation { duration: cell.dock.fadeMs } }
 
     height: Math.max(14, Math.round(cell.dock.slot * 0.32))
     width: Math.max(height, Math.round(countText.implicitWidth + height * 0.45))
     radius: height / 2
-    anchors.right: art.right
+    x: notifBadge.shown
+      ? art.x - Math.round(height * 0.2)
+      : art.x + art.width - width + Math.round(height * 0.2)
     anchors.top: art.top
-    anchors.rightMargin: Math.round(-height * 0.2)
     anchors.topMargin: Math.round(-height * 0.2)
     color: Commons.Color.accent
     border.width: 1

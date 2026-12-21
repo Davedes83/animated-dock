@@ -1,6 +1,7 @@
 import QtQuick
 import Quickshell
 import Quickshell.Wayland
+import Quickshell.Hyprland
 import qs.Commons
 
 // Who is running, and which dock item owns them.
@@ -35,9 +36,13 @@ Item {
   // watcher below so the group binding re-evaluates.
   property int rev: 0
 
-  // Cache for extras to avoid full rebuild on every rev bump when groups
-  // haven't actually changed. Stores { groupsKeys: [...], extras: [...] }
-  property var extrasCache: ({ groupsKeys: [], extras: [] })
+  // Cache for extras to avoid a full rebuild (and a Repeater rebuild of every
+  // dock cell) on each rev bump when nothing the section depends on moved.
+  // Keyed on both the running app ids *and* the ids the pinned items claim:
+  // pinning or unpinning changes the section without opening or closing a
+  // window, and a cache keyed on groups alone kept serving the old section
+  // (a just-pinned app shown twice, a just-unpinned one missing).
+  property var extrasCache: ({ key: "", extras: [] })
 
   // Most-recently-used order, newest first, as toplevel references. Pruned
   // against the live toplevel set so closed windows' references don't
@@ -98,6 +103,47 @@ Item {
     }
   }
 
+  // ---------------------------------------------------------------- scope
+  //
+  // dock.isolate ("none" / "workspace" / "monitor") narrows every window
+  // query to the monitor the dock is on. Hyprland knows which workspace a
+  // window is on; its HyprlandToplevel.wayland is the same Toplevel object
+  // ToplevelManager hands out, so the scope is a list of those.
+  // Moving a window between workspaces fires no ToplevelManager signal, so
+  // the workspace events bump rev too.
+  Connections {
+    target: Hyprland
+    function onRawEvent(event) {
+      if (model.dock.isolate === "none" || !event) return
+      var n = event.name
+      if (n === "movewindow" || n === "movewindowv2" || n === "workspace" || n === "workspacev2"
+          || n === "focusedmon" || n === "focusedmonv2" || n === "openwindow" || n === "closewindow"
+          || n === "moveworkspace" || n === "moveworkspacev2")
+        Qt.callLater(function() { model.rev++ })
+    }
+  }
+
+  // null = no narrowing; otherwise the Wayland toplevels in scope.
+  readonly property var scope: {
+    void model.rev
+    var mode = model.dock.isolate
+    if (mode !== "workspace" && mode !== "monitor") return null
+    var mon = model.dock.hyprMonitor(model.dock.targetScreen) || Hyprland.focusedMonitor
+    if (!mon) return null
+    var ws = mon.activeWorkspace
+    var out = []
+    var hts = Hyprland.toplevels.values || []
+    for (var i = 0; i < hts.length; i++) {
+      var ht = hts[i]
+      if (!ht.wayland || !ht.workspace) continue
+      var inScope = mode === "workspace"
+        ? (ws && ht.workspace.id === ws.id)
+        : (ht.workspace.monitor && String(ht.workspace.monitor.name || "") === String(mon.name || ""))
+      if (inScope) out.push(ht.wayland)
+    }
+    return out
+  }
+
   // ------------------------------------------------------------- matching
 
   function canon(s) { return String(s || "").toLowerCase() }
@@ -141,8 +187,10 @@ Item {
   readonly property var groups: {
     void model.rev
     var vals = ToplevelManager.toplevels.values || []
+    var sc = model.scope
     var out = {}
     for (var i = 0; i < vals.length; i++) {
+      if (sc && sc.indexOf(vals[i]) < 0) continue
       var id = canon(vals[i].appId)
       if (!id) continue
       if (!out[id]) out[id] = []
@@ -204,20 +252,15 @@ Item {
     for (var i = 0; i < list.length; i++)
       claimedKeys = claimedKeys.concat(matchKeys(list[i]))
 
-    // Get current groups keys
     var currentGroupsKeys = []
     for (var gid in groups) currentGroupsKeys.push(gid)
     currentGroupsKeys.sort()
+    var claimedCanon = claimedKeys.map(canon)
+    claimedCanon.sort()
+    var cacheKey = JSON.stringify([currentGroupsKeys, claimedCanon])
 
-    // Check if cache is valid
     var cache = model.extrasCache
-    var cacheValid = cache && cache.groupsKeys &&
-      cache.groupsKeys.length === currentGroupsKeys.length &&
-      cache.groupsKeys.every(function(k, i) { return k === currentGroupsKeys[i] })
-
-    if (cacheValid) {
-      return cache.extras
-    }
+    if (cache && cache.key === cacheKey) return cache.extras
 
     // Rebuild extras
     var out = []
@@ -242,7 +285,7 @@ Item {
     // Update the cache after this binding finishes: writing it inline would
     // re-enter the binding that reads it and trip a binding-loop warning.
     Qt.callLater(function() {
-      model.extrasCache = { groupsKeys: currentGroupsKeys, extras: out }
+      model.extrasCache = { key: cacheKey, extras: out }
     })
     return out
   }

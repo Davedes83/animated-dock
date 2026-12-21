@@ -25,27 +25,64 @@ DOCK='(.plugins[] | select(.id=="animated.dock"))'
 # is the only place the dock's settings live and which the whole shell reads.
 # The --help output prints this same list with descriptions, so the two cannot drift.
 KNOWN_KEYS=(
-  align animation autohide backgroundOpacity barSyncConsent border borderOpacity blur cornerRadius
+  align animation autohide backgroundOpacity barSyncConsent border borderOpacity cornerRadius
   cornerShape dodge edge edgeGap fullWidth gaussianZoom glyphColor glyphScale
-  hideDelay hotspotFullWidth hotspotHeight iconOpacity iconSize labels magnify
+  hideDelay hotspotFullWidth hotspotHeight iconOpacity iconSize intellihide labels magnify
   matchBarCorners matchBarGlow matchBarOpacity monochrome padding pressure
   revealDelay runningIndicator showRunning showWhenEmpty spacing tileInset
   tileOpacity tileRadius tiles tintIcons tintRunning tooltips zoom zoomRaise
+  attention fitToScreen isolate launchFeedback monitors notificationBadges previews
+  animateIcons badgeColor badgeStyle focusHighlight indicatorColor indicatorPosition
+  labelSize labelStyle revealStyle shadow shadowStrength zoomSpread appsMenu
 )
+
+# The keys a saved style captures: how the dock looks, not where it sits
+# (edge, align, fullWidth, monitors) or how it behaves.
+STYLE_KEYS=(
+  animation backgroundOpacity badgeColor badgeStyle border borderOpacity cornerRadius
+  cornerShape edgeGap focusHighlight gaussianZoom glow glowAmount glowFocus glyphColor
+  glyphScale iconOpacity iconSize indicatorColor indicatorPosition labelSize labelStyle
+  labels magnify monochrome padding revealStyle runningIndicator shadow shadowStrength
+  spacing tileInset tileOpacity tileRadius tiles tintIcons tintRunning tooltips zoom
+  zoomRaise zoomSpread
+)
+
+# Kept by `reset`: consent and the taskbar-sync choices change another
+# plugin's config, so a dock reset leaves them as the user set them.
+RESET_KEEP=(barSyncConsent matchBarCorners matchBarGlow matchBarOpacity)
 
 # Descriptions for each known key, used by --help. Must stay in sync with KNOWN_KEYS.
 declare -A KEY_DESC=(
   [align]="Alignment along the edge: start, center, end"
+  [animateIcons]="Grow running apps' icons in and shrink them away as apps open and close"
+  [attention]="Bounce an app's icon while one of its windows wants attention"
+  [badgeColor]="Notification badge colour: urgent or accent"
+  [badgeStyle]="Notification badge: count or dot"
+  [focusHighlight]="Mark the focused app: subtle, indicator, tile, or both"
+  [indicatorColor]="Running indicator colour: accent or text"
+  [indicatorPosition]="Running indicator side: edge or inner"
+  [labelSize]="Hover label size: small, normal, large"
+  [labelStyle]="Hover label look: pill or plain"
+  [revealStyle]="How the dock appears: slide, fade, or slideFade"
+  [appsMenu]="What the Menu icon opens: dock (the dock's app grid, drag apps onto the dock to pin them) or omarchy (the shell's app menu)"
+  [shadow]="Soft drop shadow round the dock"
+  [shadowStrength]="Drop shadow strength (0-1 or percentage)"
+  [zoomSpread]="How far magnification reaches along the row (0.5-2, default 1)"
+  [fitToScreen]="Shrink the icons when the dock would be longer than the screen"
+  [isolate]="Running apps to show: none (all), workspace, or monitor"
+  [launchFeedback]="Pulse a launched app's icon until its window appears"
+  [monitors]="Monitors to show the dock on: \"all\", \"focused\" or [\"DP-1\", ...]"
+  [notificationBadges]="Show unread-notification counts on app icons"
+  [previews]="Live window thumbnails in the right-click menu"
   [animation]="Animation duration in ms (0 = instant)"
   [autohide]="Auto-hide the dock when not hovered"
   [backgroundOpacity]="Dock background opacity (0-1 or percentage)"
   [barSyncConsent]="Acknowledged the one-time taskbar-clone install"
   [border]="Show border around the dock card"
   [borderOpacity]="Border opacity (0-1 or percentage)"
-  [blur]="Enable background blur (frosted glass effect)"
   [cornerRadius]="Corner radius in theme spaces (for 'rounded' shape)"
   [cornerShape]="Corner shape: rounded, square, or pill"
-  [dodge]="Intelli-hide: keep dock hidden under windows"
+  [dodge]="Don't reveal the dock over a fullscreen window"
   [edge]="Screen edge: top, bottom, left, right"
   [edgeGap]="Gap between card and screen edge (theme spaces)"
   [fullWidth]="Span the full monitor width"
@@ -57,6 +94,7 @@ declare -A KEY_DESC=(
   [hotspotHeight]="Hotspot height in theme spaces"
   [iconOpacity]="Icon opacity (0-1)"
   [iconSize]="Icon size in px"
+  [intellihide]="Keep the dock up until a window covers it (needs autohide)"
   [labels]="Show icon labels on hover"
   [magnify]="Enable fisheye magnification"
   [matchBarCorners]="Sync taskbar corners with dock"
@@ -217,13 +255,48 @@ valid_index() {
 
 # -------------------------------------------------- programmatic subcommands
 
+# Every directory desktop entries are installed in, most-specific first:
+# $XDG_DATA_HOME, then each of $XDG_DATA_DIRS. Flatpak and Snap apps live in
+# their own exports dirs, which a session lists in XDG_DATA_DIRS; the Flatpak
+# ones are added explicitly too, because the dock's configurator can run from
+# an environment that never saw the session's XDG_DATA_DIRS. Looking only in
+# ~/.local/share and /usr/share pinned a running Flatpak app as a match-only
+# item with nothing to launch, and fell back to a browser the user may not
+# even have.
+app_dirs() {
+  local d seen=":"
+  local -a cands=("${XDG_DATA_HOME:-$HOME/.local/share}")
+  local IFS=:
+  # shellcheck disable=SC2206 # split on ':' on purpose
+  cands+=(${XDG_DATA_DIRS:-/usr/local/share:/usr/share})
+  unset IFS
+  cands+=("$HOME/.local/share/flatpak/exports/share" /var/lib/flatpak/exports/share /usr/share)
+  for d in "${cands[@]}"; do
+    d=${d%/}
+    [[ -n $d && $seen != *":$d:"* ]] || continue
+    seen+="$d:"
+    [[ -d $d/applications ]] && printf '%s\n' "$d/applications"
+  done
+}
+
+# True when a desktop entry with this id (no .desktop suffix) is installed.
+have_entry() {
+  local id=$1 dir
+  [[ -n $id ]] || return 1
+  while IFS= read -r dir; do
+    [[ -f $dir/$id.desktop ]] && return 0
+  done < <(app_dirs)
+  return 1
+}
+
 # Resolve an appId to a desktop entry id the way the plugin matches windows,
 # roughly in reverse: exact basename, then case-insensitive basename or
 # reverse-DNS tail, then StartupWMClass.
 find_entry_for_appid() {
-  local appid=$1 dir file id
+  local appid=$1 dir file id line
   local tail=${appid##*.}
-  local dirs=("$HOME/.local/share/applications" /usr/share/applications)
+  local dirs=()
+  mapfile -t dirs < <(app_dirs)
 
   for dir in "${dirs[@]}"; do
     [[ -f "$dir/$appid.desktop" ]] && {
@@ -246,9 +319,12 @@ find_entry_for_appid() {
     done
   done
 
+  # Fixed-string match: an appId is not a regex (its dots would match any
+  # character, and other metacharacters could break the pattern).
+  line="StartupWMClass=$appid"
   for dir in "${dirs[@]}"; do
     [[ -d $dir ]] || continue
-    file=$(grep -ilE "^StartupWMClass=${appid}$" "$dir"/*.desktop 2>/dev/null | head -1)
+    file=$(grep -ilxF -- "$line" "$dir"/*.desktop 2>/dev/null | head -1)
     [[ -n $file ]] && {
       basename "$file" .desktop
       return 0
@@ -256,6 +332,51 @@ find_entry_for_appid() {
   done
 
   return 1
+}
+
+# Print one icon file per app/device icon name, the way the Omarchy shell's
+# own app grid indexes them (so the dock's grid shows the same, theme-tinted
+# icons): XDG icon dirs in precedence order, then /usr/share/pixmaps; SVG
+# ahead of PNG, Adwaita/hicolor ahead of other themes in a dir, the largest
+# PNG. Read-only; the dock's app grid runs it when it opens.
+cmd_icon_index() {
+  local dirs=("$HOME/.icons" "${XDG_DATA_HOME:-$HOME/.local/share}/icons") d base
+  local xdg_dirs=()
+  IFS=":" read -ra xdg_dirs <<<"${XDG_DATA_DIRS:-/usr/local/share:/usr/share}"
+  for d in "${xdg_dirs[@]}"; do
+    [[ -n $d ]] && dirs+=("$d/icons")
+  done
+  {
+    for base in "${dirs[@]}"; do
+      [[ -d $base ]] && find "$base" \( \( -path "*/apps/*" -o -path "*/devices/*" \) \
+        \( -name "*.svg" -o -name "*.png" \) -o \
+        \( -path "*/mimetypes/*" -name "application-x-executable.png" \) \) 2>/dev/null
+      echo
+    done
+    find /usr/share/pixmaps -maxdepth 1 \( -name "*.svg" -o -name "*.png" \) 2>/dev/null
+  } | awk '
+    !length { dir++; next }
+    {
+      name = $0; sub(/^.*\//, "", name); sub(/\.[^.]+$/, "", name)
+      if (!length(name)) next
+      is_png = !/\.svg$/
+      tier = ($0 ~ /\/(Adwaita|AdwaitaLegacy|hicolor)\//) ? 0 : ($0 ~ /\/HighContrast\//) ? 2 : 1
+      sz = is_png && match($0, /\/[0-9]+x[0-9]+[@\/]/) ? substr($0, RSTART + 1) + 0 : 0
+      if (!(name in best)) {
+        order[++count] = name
+        best[name] = $0; best_png[name] = is_png; best_dir[name] = dir; best_tier[name] = tier; best_sz[name] = sz
+      } else if (!is_png) {
+        if (best_png[name] || (dir == best_dir[name] && tier < best_tier[name])) {
+          best[name] = $0; best_png[name] = 0; best_dir[name] = dir; best_tier[name] = tier; best_sz[name] = 0
+        }
+      } else if (best_png[name] && (dir < best_dir[name] || (dir == best_dir[name] && (tier < best_tier[name] || (tier == best_tier[name] && sz > best_sz[name]))))) {
+        best[name] = $0; best_dir[name] = dir; best_tier[name] = tier; best_sz[name] = sz
+      }
+    }
+    END {
+      for (i = 1; i <= count; i++) if (!best_png[order[i]]) print best[order[i]]
+      for (i = 1; i <= count; i++) if (best_png[order[i]]) print best[order[i]]
+    }'
 }
 
 cmd_pin() {
@@ -326,6 +447,171 @@ cmd_set_item() {
   echo "set [$idx]: $(echo "$json" | jq -c .)"
 }
 
+# Set (or, with an empty label, drop) a pinned item's label.
+cmd_rename() {
+  local idx=$1 label=${2-}
+  valid_index "$idx" || die "usage: omarchy-dock-config rename <index> <label> (0-based)"
+  label=${label//$'\n'/ }
+  label=$(printf '%s' "$label" | sed 's/^[[:space:]]*//; s/[[:space:]]*$//')
+  [[ ${#label} -le 80 ]] || die "rename: label longer than 80 characters"
+  if [[ -z $label ]]; then
+    apply ".items[$idx] |= del(.label)" || exit 1
+    echo "label cleared [$idx]"
+  else
+    apply ".items[$idx].label = \$l" --arg l "$label" || exit 1
+    echo "renamed [$idx]: $label"
+  fi
+}
+
+# Give a pinned item an icon: a path (file or ~/...), a Nerd Font glyph (one
+# or two non-ASCII characters) or a theme icon name. "default" (or empty)
+# drops both, so the desktop entry's own icon shows again.
+cmd_set_icon() {
+  local idx=$1 value=${2-}
+  valid_index "$idx" || die "usage: omarchy-dock-config set-icon <index> <icon-name|path|glyph|default>"
+  value=$(printf '%s' "$value" | sed 's/^[[:space:]]*//; s/[[:space:]]*$//')
+  [[ $value == \~/* ]] && value="$HOME/${value:2}"
+  if [[ -z $value || ${value,,} == "default" ]]; then
+    apply ".items[$idx] |= del(.icon, .glyph)" || exit 1
+    echo "icon reset [$idx]"
+  elif [[ $value == /* ]]; then
+    [[ -f $value ]] || die "set-icon: no such file: $value"
+    apply ".items[$idx] |= (del(.glyph) | .icon = \$v)" --arg v "$value" || exit 1
+    echo "icon [$idx]: $value"
+  elif [[ $value =~ ^[A-Za-z0-9._+-]{1,128}$ ]]; then
+    apply ".items[$idx] |= (del(.glyph) | .icon = \$v)" --arg v "$value" || exit 1
+    echo "icon [$idx]: $value"
+  elif (($(printf '%s' "$value" | wc -c) <= 8)) && printf '%s' "$value" | LC_ALL=C grep -q '[^ -~]'; then
+    # A Nerd Font glyph is one non-ASCII character: 3-4 bytes of UTF-8.
+    apply ".items[$idx] |= (del(.icon) | .glyph = \$v)" --arg v "$value" || exit 1
+    echo "glyph [$idx]: $value"
+  else
+    die "set-icon: not an icon name, file path or glyph: $value"
+  fi
+}
+
+# Style presets: a whole look in one go. Each sets only appearance keys;
+# behaviour, items and sync choices are untouched. Opacity, corners and glow
+# go through their own commands so a synced taskbar follows along.
+cmd_preset() {
+  local name=$1 keys opacity corners glow amount focus
+  case $name in
+    minimal)
+      keys='{"border":false,"shadow":false,"tiles":false,"runningIndicator":"line","indicatorColor":"text","focusHighlight":"indicator","labelStyle":"plain","badgeStyle":"dot"}'
+      opacity=0.35 corners=rounded glow=false amount=0.5 focus=full
+      ;;
+    glass)
+      keys='{"border":true,"borderOpacity":0.35,"shadow":false,"tiles":false,"runningIndicator":"dot","indicatorColor":"accent","focusHighlight":"subtle","labelStyle":"pill","badgeStyle":"count"}'
+      opacity=0.45 corners=rounded glow=true amount=0.35 focus=full
+      ;;
+    classic)
+      keys='{"border":true,"borderOpacity":1,"shadow":true,"shadowStrength":0.5,"tiles":true,"runningIndicator":"dot","indicatorColor":"accent","focusHighlight":"tile","labelStyle":"pill","badgeStyle":"count"}'
+      opacity=0.9 corners=rounded glow=false amount=0.5 focus=full
+      ;;
+    floating)
+      keys='{"border":true,"borderOpacity":0.55,"shadow":true,"shadowStrength":0.6,"tiles":false,"edgeGap":12,"runningIndicator":"dots","indicatorColor":"accent","focusHighlight":"indicator","labelStyle":"pill","badgeStyle":"count"}'
+      opacity=0.75 corners=pill glow=false amount=0.5 focus=full
+      ;;
+    *) die "usage: omarchy-dock-config preset <minimal|glass|classic|floating>" ;;
+  esac
+  apply '. + $k' --argjson k "$keys" || exit 1
+  cmd_opacity "$opacity" >/dev/null
+  cmd_corner_shape "$corners" >/dev/null
+  cmd_glow "$glow" >/dev/null
+  cmd_glow_amount "$amount" >/dev/null
+  cmd_glow_focus "$focus" >/dev/null
+  echo "preset: $name"
+}
+
+# ------------------------------------------------------------ saved styles
+#
+# The user's own named looks, kept in the dock entry as
+# savedStyles: { "<name>": { <STYLE_KEYS that were set> } }. Saving
+# snapshots the current look; applying one puts every style key back exactly
+# as saved (keys it never had return to their defaults), and goes through the
+# opacity / corner / glow commands so a synced taskbar follows.
+
+style_keys_json() { printf '%s\n' "${STYLE_KEYS[@]}" | jq -R . | jq -sc .; }
+
+valid_style_name() {
+  local name=$1
+  [[ -n $name && ${#name} -le 32 ]] || return 1
+  [[ $name =~ ^[[:alnum:]][[:alnum:]\ ._-]*$ ]]
+}
+
+cmd_style_save() {
+  local name
+  name=$(printf '%s' "${1-}" | sed 's/^[[:space:]]*//; s/[[:space:]]*$//')
+  valid_style_name "$name" ||
+    die "style-save: a name of 1-32 letters, digits, spaces, '.', '_' or '-' (got '$name')"
+  apply '.savedStyles = ((.savedStyles // {}) + {($n): (with_entries(select(.key as $k | $ks | index($k))))})' \
+    --arg n "$name" --argjson ks "$(style_keys_json)" || exit 1
+  echo "style saved: $name"
+}
+
+cmd_style_apply() {
+  local name=${1-} style
+  style=$(jq -c --arg n "$name" "$DOCK.savedStyles[\$n] // empty" "$CFG" 2>/dev/null)
+  [[ -n $style ]] || die "style-apply: no saved style '$name'"
+  apply 'reduce $ks[] as $k (.; del(.[$k])) + $s' \
+    --argjson ks "$(style_keys_json)" --argjson s "$style" || exit 1
+  # Mirror onto a synced taskbar, defaults standing in for keys the style
+  # never had.
+  local sync_opacity sync_corners sync_glow
+  sync_opacity=$(jq -r "$DOCK.matchBarOpacity // false" "$CFG" 2>/dev/null)
+  sync_corners=$(jq -r "$DOCK.matchBarCorners // false" "$CFG" 2>/dev/null)
+  sync_glow=$(jq -r "$DOCK.matchBarGlow // false" "$CFG" 2>/dev/null)
+  [[ $sync_opacity == "true" ]] && cmd_opacity "$(jq -r '.backgroundOpacity // 1' <<<"$style")" >/dev/null
+  [[ $sync_corners == "true" ]] && cmd_corner_shape "$(jq -r '.cornerShape // "rounded"' <<<"$style")" >/dev/null
+  if [[ $sync_glow == "true" ]]; then
+    cmd_glow "$(jq -r '.glow // false' <<<"$style")" >/dev/null
+    cmd_glow_amount "$(jq -r '.glowAmount // 0.5' <<<"$style")" >/dev/null
+    cmd_glow_focus "$(jq -r '.glowFocus // "full"' <<<"$style")" >/dev/null
+  fi
+  echo "style applied: $name"
+}
+
+cmd_style_delete() {
+  local name=${1-}
+  jq -e --arg n "$name" "$DOCK.savedStyles | has(\$n)" "$CFG" >/dev/null 2>&1 ||
+    die "style-delete: no saved style '$name'"
+  apply 'del(.savedStyles[$n]) | if .savedStyles == {} then del(.savedStyles) else . end' \
+    --arg n "$name" || exit 1
+  echo "style deleted: $name"
+}
+
+cmd_style_list() {
+  jq -r "$DOCK.savedStyles // {} | keys[]" "$CFG" 2>/dev/null
+}
+
+# Every appearance and behaviour setting back to the plugin's built-in
+# default; pinned items and the taskbar-sync choices stay.
+cmd_reset() {
+  local keys=() k keep
+  for k in "${KNOWN_KEYS[@]}"; do
+    keep=0
+    for kk in "${RESET_KEEP[@]}"; do [[ $k == "$kk" ]] && keep=1; done
+    ((keep)) || keys+=("$k")
+  done
+  keys+=(glowAmount glowFocus)
+  local sync_opacity sync_corners sync_glow
+  sync_opacity=$(jq -r "$DOCK.matchBarOpacity // false" "$CFG" 2>/dev/null)
+  sync_corners=$(jq -r "$DOCK.matchBarCorners // false" "$CFG" 2>/dev/null)
+  sync_glow=$(jq -r "$DOCK.matchBarGlow // false" "$CFG" 2>/dev/null)
+  apply 'reduce $ks[] as $k (.; del(.[$k]))' \
+    --argjson ks "$(printf '%s\n' "${keys[@]}" | jq -R . | jq -sc .)" || exit 1
+  # A synced taskbar follows the dock back to its defaults, through the same
+  # commands the popup uses, so the two never disagree after a reset.
+  [[ $sync_opacity == "true" ]] && cmd_opacity 1.0 >/dev/null
+  [[ $sync_corners == "true" ]] && cmd_corner_shape rounded >/dev/null
+  if [[ $sync_glow == "true" ]]; then
+    cmd_glow false >/dev/null
+    cmd_glow_amount 0.5 >/dev/null
+    cmd_glow_focus full >/dev/null
+  fi
+  echo "settings reset to defaults (items kept)"
+}
+
 cmd_add() {
   local json=$1 pos=${2:-}
   echo "$json" | jq -e 'type == "object"' >/dev/null 2>&1 ||
@@ -357,8 +643,8 @@ cmd_add() {
 
 resolve_file_manager() {
   local cand
-  for cand in org.gnome.Nautilus org.kde.dolphin thunar nemo caja pcmanfm; do
-    if [[ -f /usr/share/applications/$cand.desktop || -f "$HOME/.local/share/applications/$cand.desktop" ]]; then
+  for cand in org.gnome.Nautilus org.kde.dolphin thunar Thunar nemo caja pcmanfm; do
+    if have_entry "$cand"; then
       echo "$cand"
       return
     fi
@@ -372,7 +658,7 @@ resolve_terminal() {
   id=$(xdg-terminal-exec --print-id 2>/dev/null || true)
   id=${id%%:*}
   id=${id%.desktop}
-  if [[ -n $id ]] && { [[ -f /usr/share/applications/$id.desktop ]] || [[ -f "$HOME/.local/share/applications/$id.desktop" ]]; }; then
+  if have_entry "$id"; then
     echo "$id"
     return
   fi
@@ -392,17 +678,20 @@ resolve_terminal() {
       return
       ;;
     alacritty)
-      [[ -f /usr/share/applications/org.alacritty.desktop ]] && {
-        echo "org.alacritty"
-        return
-      }
-      echo "alacritty"
+      # Arch ships Alacritty.desktop; other packagings use org.alacritty.
+      for id in org.alacritty Alacritty alacritty; do
+        have_entry "$id" && {
+          echo "$id"
+          return
+        }
+      done
+      echo "Alacritty"
       return
       ;;
   esac
   local cand
-  for cand in kitty foot com.mitchellh.ghostty alacritty wezterm xfce4-terminal org.gnome.Terminal xterm; do
-    if [[ -f /usr/share/applications/$cand.desktop || -f "$HOME/.local/share/applications/$cand.desktop" ]]; then
+  for cand in kitty foot com.mitchellh.ghostty Alacritty alacritty org.wezfurlong.wezterm xfce4-terminal org.gnome.Terminal org.gnome.Console xterm; do
+    if have_entry "$cand"; then
       echo "$cand"
       return
     fi
@@ -416,13 +705,14 @@ resolve_browser() {
   local id=""
   id=$(env -u BROWSER xdg-settings get default-web-browser 2>/dev/null || true)
   id=${id%.desktop}
-  if [[ -n $id ]] && { [[ -f /usr/share/applications/$id.desktop ]] || [[ -f "$HOME/.local/share/applications/$id.desktop" ]]; }; then
+  if have_entry "$id"; then
     echo "$id"
     return
   fi
   local cand
-  for cand in firefox chromium google-chrome brave-browser microsoft-edge zen vivaldi-stable; do
-    if [[ -f /usr/share/applications/$cand.desktop || -f "$HOME/.local/share/applications/$cand.desktop" ]]; then
+  for cand in firefox chromium google-chrome brave-browser microsoft-edge zen vivaldi-stable \
+    org.mozilla.firefox com.brave.Browser org.chromium.Chromium com.google.Chrome app.zen_browser.zen; do
+    if have_entry "$cand"; then
       echo "$cand"
       return
     fi
@@ -438,6 +728,7 @@ default_items() {
     --arg browser "$(resolve_browser)" \
     '[
       { "showApps": true, "label": "Omarchy Menu", "tint": true },
+      { "spacer": true },
       { "desktop": $fm },
       { "desktop": $term },
       { "desktop": $browser }
@@ -818,7 +1109,7 @@ record_bar_consent() {
 # what stops the clone from freezing at whatever bar version existed when the
 # user first enabled a sync setting.
 refresh_clone() {
-  local dir=$1 stock=$2 stage ts
+  local dir=$1 stock=$2 hash=${3:-} stage
   stage=$(mktemp -d "$dir/.refresh.XXXXXX") || return 1
 
   cp -p -- "$stock/Bar.qml" "$stage/Bar.qml" || {
@@ -890,7 +1181,7 @@ refresh_clone() {
     local model_hash model_backup_hash
     model_hash=$(sha256sum -- "$dir/BarModel.js" 2>/dev/null | awk '{print $1}')
     model_backup_hash=$(sha256sum -- "$bar_model_backup" 2>/dev/null | awk '{print $1}')
-    [[ -n $model_hash && -n $model_backup_hash && $model_hash != $model_backup_hash ]] && keep_model_backup=1
+    [[ -n $model_hash && -n $model_backup_hash && $model_hash != "$model_backup_hash" ]] && keep_model_backup=1
   fi
 
   # Clean up Bar.qml backup on success (local edits were already checked before mv)
@@ -1008,7 +1299,7 @@ ensure_bar_supported() {
       echo "animated-dock: taskbar clone '$bar_id' has local Bar.qml changes — not refreshing it." >&2
       record_source_hash "$dir" "$hash"
     else
-      refresh_clone "$dir" "$stock" ||
+      refresh_clone "$dir" "$stock" "$hash" ||
         die "could not refresh the taskbar clone from $stock"
       BAR_INSTALLED=1
     fi
@@ -1427,7 +1718,7 @@ if [[ $# -gt 0 ]]; then
   # `refresh-bar` can rebuild a clone and restart the shell, so it takes the
   # lock like every other writer.
   case $1 in
-    -h | --help | help | state | default-items) ;;
+    -h | --help | help | state | default-items | style-list) ;;
     *) lock_config ;;
   esac
   case $1 in
@@ -1454,6 +1745,52 @@ if [[ $# -gt 0 ]]; then
       [[ -f $CFG ]] || die "No shell.json at $CFG"
       shift
       cmd_set_item "${1:-}" "${2:-}"
+      ;;
+    rename)
+      require jq
+      [[ -f $CFG ]] || die "No shell.json at $CFG"
+      shift
+      cmd_rename "${1:-}" "${2-}"
+      ;;
+    set-icon)
+      require jq
+      [[ -f $CFG ]] || die "No shell.json at $CFG"
+      shift
+      cmd_set_icon "${1:-}" "${2-}"
+      ;;
+    style-save)
+      require jq
+      [[ -f $CFG ]] || die "No shell.json at $CFG"
+      shift
+      cmd_style_save "${1-}"
+      ;;
+    style-apply)
+      require jq
+      [[ -f $CFG ]] || die "No shell.json at $CFG"
+      shift
+      cmd_style_apply "${1-}"
+      ;;
+    style-delete)
+      require jq
+      [[ -f $CFG ]] || die "No shell.json at $CFG"
+      shift
+      cmd_style_delete "${1-}"
+      ;;
+    style-list)
+      require jq
+      [[ -f $CFG ]] || die "No shell.json at $CFG"
+      cmd_style_list
+      ;;
+    preset)
+      require jq
+      [[ -f $CFG ]] || die "No shell.json at $CFG"
+      shift
+      cmd_preset "${1:-}"
+      ;;
+    reset)
+      require jq
+      [[ -f $CFG ]] || die "No shell.json at $CFG"
+      cmd_reset
       ;;
     add)
       require jq
@@ -1548,6 +1885,7 @@ if [[ $# -gt 0 ]]; then
       cmd_seed_defaults
       ;;
     default-items) cmd_default_items ;;
+    icon-index) cmd_icon_index ;;
     state) cmd_state ;;
     -h | --help | help)
       cat <<'EOF'
@@ -1563,6 +1901,18 @@ newest five) — and the shell hot-reloads the change on save.
   move <from> <to>       reorder a pinned item (0-based)
   set-item <index> <json>  replace a pinned item wholesale
   add <json> [index]     append (or insert) a raw item object
+  rename <index> <label>  set a pinned item's label ("" clears it)
+  set-icon <index> <icon>  icon name, file path, Nerd Font glyph, or
+                       "default" for the app's own icon
+  preset <name>          a whole look at once: minimal, glass, classic,
+                       floating (appearance keys only)
+  style-save <name>      save the current look under your own name
+                       (an existing name is overwritten)
+  style-apply <name>     switch to a saved look
+  style-delete <name>    forget a saved look
+  style-list             print the saved looks' names
+  reset                  every setting back to its default (items and
+                       taskbar-sync choices kept)
   set <key> <json>       set a dock-level setting; "null" deletes a key
   bar-opacity <fraction-or-percent>  set the taskbar's background opacity
   matchbar-opacity <true|false>  sync the taskbar's opacity with the dock's
@@ -1588,6 +1938,7 @@ newest five) — and the shell hot-reloads the change on save.
   seed-defaults              seed the starter item set (Menu, files, default
                        terminal and browser); no-op once items exist
   default-items          print the starter items as JSON and change nothing
+  icon-index             list the icon files the app grid uses (read-only)
   state                  print the plugin's entry
 
 The first time any sync setting runs, ensure-bar installs the small taskbar
@@ -1616,7 +1967,7 @@ Item forms in items[]:
   { "desktop": "kitty" }                  launch a desktop entry
   { "exec": "cmd", "icon": "...", "label": "..." }  run any command
   { "exec": "cmd", "glyph": "NICON" }     a Nerd Font glyph instead of an icon
-  { "showApps": true }                    the shell app menu
+  { "showApps": true }                    the app grid (see appsMenu)
   { "trash": true }                       open the trash in the file manager
   { "spacer": true }                      divider rule
   { "when": "<cmd>" }                     show only while the command exits 0

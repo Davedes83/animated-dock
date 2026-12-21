@@ -4,36 +4,32 @@
 -- Blur behind the dock (animated.dock, layer namespace
 -- "omarchy-animated-dock").
 --
--- Hyprland's blur is a global switch: a layer rule opts a surface in, but
--- nothing renders while decoration.blur is off. Turning it on would normally
--- mean every window pays for blur too — Omarchy tags windows at 0.985/0.96
--- opacity, so they are translucent enough to trigger it for no visible gain.
--- The window rule below opts them all back out, leaving the dock as the only
--- surface actually blurred.
+-- This follows Omarchy's own "Glassy" toggles (default/hypr/toggles/
+-- dock-glassy.lua and bar-glassy.lua): a layer rule opts the dock's surface
+-- into blur, and Omarchy's shared glass settings turn Hyprland's blur on with
+-- the same look the Glassy bar and windows use. It changes nothing about how
+-- your windows are blurred, and on a software-rendered session (where blur
+-- costs every frame on the CPU) the shared settings leave blur off, exactly
+-- as they do for the Glassy bar.
 --
--- Both settings below are session-global: `decoration.blur` applies to
--- everything, and the blanket no_blur rule overrides any other rule (or
--- plugin) that wants a blurred window. The blur setting is controlled by the
--- dock's `blur` config key (default: true). Set DOCK_BLUR env var to override.
+-- To drop the blur again, remove the require line from hyprland.lua (or
+-- delete this file) and reload Hyprland.
 
-local DOCK_BLUR = os.getenv("DOCK_BLUR") ~= "false"
-
-if DOCK_BLUR then
-  hl.config({
-    decoration = {
-      blur = {
-        enabled = true,
-        size = 8,
-        passes = 3,
-        noise = 0.02,
-        vibrancy = 0.2,
-      },
-    },
-  })
-
-  hl.window_rule({ match = { class = ".*" }, no_blur = true })
-
-  -- ignore_alpha keeps the blur from bleeding through the fully transparent
-  -- parts of the dock's surface, so only the card itself is frosted.
-  hl.layer_rule({ match = "omarchy-animated-dock", blur = true, ignore_alpha = 0.1 })
+-- Omarchy's shared frosted-glass blur settings. Wrapped in pcall so an older
+-- Omarchy without default/hypr/glass.lua still gets the layer rule below;
+-- there, blur follows whatever decoration.blur your own config sets.
+local ok, glass = pcall(require, "default.hypr.glass")
+if ok and type(glass) == "function" then
+  pcall(glass)
 end
+
+-- `match` is a table keyed by property, and the namespace is a regex:
+-- anchored so the dock's invisible edge hotspot
+-- ("omarchy-animated-dock-hotspot") is not blurred too. ignore_alpha keeps
+-- the blur off the fully transparent parts of the dock's surface (the label
+-- band and the room around the card), so only the card itself is frosted.
+hl.layer_rule({
+  match = { namespace = "^omarchy-animated-dock$" },
+  blur = true,
+  ignore_alpha = 0.1,
+})
