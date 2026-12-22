@@ -69,7 +69,7 @@ jobs:
             | tr -d '\n' | sed 's/.*(\(.*\))/\1/')
           missing=""
           for k in $keys; do
-            grep -qE "(num0?|fraction|flag)\(\"$k\"|config\.$k\b" *.qml || missing="$missing $k"
+            grep -qE "(num0?|fraction|flag)\(\"$k\"|[cC]onfig\.$k\b" *.qml || missing="$missing $k"
           done
           if [[ -n $missing ]]; then
             echo "configurator accepts keys the dock never reads:$missing"

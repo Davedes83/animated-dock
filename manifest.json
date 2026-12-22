@@ -2,9 +2,9 @@
   "schemaVersion": 1,
   "id": "animated.dock",
   "name": "Animated Dock",
-  "version": "2.0.0",
+  "version": "2.1.0",
   "author": "davedes",
-  "description": "Fisheye-magnifying animated dock for the Omarchy shell, functionally equivalent to dash2dock-lite: continuous pointer magnification, intelli-hide and fullscreen-aware autohide, live window previews, notification badges, attention bounce, per-workspace running apps, fit-to-screen sizing, four edge positions, scroll-to-cycle windows, drag-to-reorder, running indicators and icon tinting.",
+  "description": "Fisheye-magnifying animated dock for the Omarchy shell, functionally equivalent to dash2dock-lite: continuous pointer magnification, intelli-hide and fullscreen-aware autohide, live window previews, glass styles, folders, profiles, media controls, keyboard control, notification badges, attention bounce, per-workspace running apps, fit-to-screen sizing, four edge positions, scroll-to-cycle windows, drag-to-reorder, running indicators and icon tinting.",
   "kinds": [
     "panel"
   ],

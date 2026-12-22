@@ -31,10 +31,16 @@ Item {
 
   function reset() { root.flips = 0 }
 
+  // A write that never lands (refused, failed) puts the switch back.
+  Timer { id: unanswered; interval: 6000; onTriggered: root.flips = 0 }
+
   function flip() {
     root.flips++
+    unanswered.restart()
     root.requestWrite(root.pending)
   }
+
+  SettingRule { row: root }
 
   Column {
     id: texts

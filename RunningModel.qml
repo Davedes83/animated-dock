@@ -167,6 +167,11 @@ Item {
 
   function matchKeys(item) {
     if (!Util.isPlainObject(item) || item.spacer === true || item.__divider === true) return []
+    if (item.folder === true) {
+      var inside = []
+      for (var f = 0; f < (item.items || []).length; f++) inside = inside.concat(matchKeys(item.items[f]))
+      return inside
+    }
     if (item.appId !== undefined) {
       var raw = Array.isArray(item.appId) ? item.appId : [item.appId]
       var keys = []

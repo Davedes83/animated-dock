@@ -163,7 +163,10 @@ PanelWindow {
 
   Connections {
     target: DesktopEntries
-    function onApplicationsChanged() { if (grid.open) grid.rebuild() }
+    function onApplicationsChanged() {
+      if (grid.open) grid.rebuild()
+      grid.rescanIcons()
+    }
   }
 
   // The entries Omarchy's own launcher leaves out: its launcher.hides list
@@ -249,6 +252,13 @@ PanelWindow {
   }
 
   Component.onCompleted: iconScan.running = true
+
+  // With `themedIcons` the dock shows these icons all the time, so the index
+  // has to keep up between openings of the grid: a new app, a theme switch.
+  function rescanIcons() {
+    if (grid.dock && grid.dock.themedIcons && !iconScan.running) iconScan.running = true
+  }
+  onIconsRevisionChanged: rescanIcons()
 
   function iconSource(icon) {
     var value = String(icon || "")

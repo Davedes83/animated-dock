@@ -30,26 +30,28 @@ KNOWN_KEYS=(
   hideDelay hotspotFullWidth hotspotHeight iconOpacity iconSize intellihide labels magnify
   matchBarCorners matchBarGlow matchBarOpacity monochrome padding pressure
   revealDelay runningIndicator showRunning showWhenEmpty spacing tileInset
-  tileOpacity tileRadius tiles tintIcons tintRunning tooltips zoom zoomRaise
-  attention fitToScreen isolate launchFeedback monitors notificationBadges previews
+  themedIcons tileOpacity tileRadius tiles tintIcons tintRunning tooltips zoom zoomRaise
+  attention fitToScreen hoverPreviews isolate launchFeedback monitors notificationBadges previews
   animateIcons badgeColor badgeStyle focusHighlight indicatorColor indicatorPosition
   labelSize labelStyle revealStyle shadow shadowStrength zoomSpread appsMenu
+  glass glassTone motion mediaControls appProgress profile welcomed settingsAdvanced shortcut
 )
 
 # The keys a saved style captures: how the dock looks, not where it sits
 # (edge, align, fullWidth, monitors) or how it behaves.
 STYLE_KEYS=(
   animation backgroundOpacity badgeColor badgeStyle border borderOpacity cornerRadius
-  cornerShape edgeGap focusHighlight gaussianZoom glow glowAmount glowFocus glyphColor
+  cornerShape edgeGap focusHighlight gaussianZoom glass glassTone glow glowAmount glowFocus glyphColor
   glyphScale iconOpacity iconSize indicatorColor indicatorPosition labelSize labelStyle
-  labels magnify monochrome padding revealStyle runningIndicator shadow shadowStrength
-  spacing tileInset tileOpacity tileRadius tiles tintIcons tintRunning tooltips zoom
+  labels magnify monochrome motion padding revealStyle runningIndicator shadow shadowStrength
+  spacing themedIcons tileInset tileOpacity tileRadius tiles tintIcons tintRunning tooltips zoom
   zoomRaise zoomSpread
 )
 
 # Kept by `reset`: consent and the taskbar-sync choices change another
 # plugin's config, so a dock reset leaves them as the user set them.
-RESET_KEEP=(barSyncConsent matchBarCorners matchBarGlow matchBarOpacity)
+RESET_KEEP=(barSyncConsent matchBarCorners matchBarGlow matchBarOpacity
+  profile settingsAdvanced shortcut welcomed)
 
 # Descriptions for each known key, used by --help. Must stay in sync with KNOWN_KEYS.
 declare -A KEY_DESC=(
@@ -65,6 +67,8 @@ declare -A KEY_DESC=(
   [labelStyle]="Hover label look: pill or plain"
   [revealStyle]="How the dock appears: slide, fade, or slideFade"
   [appsMenu]="What the Menu icon opens: dock (the dock's app grid, drag apps onto the dock to pin them) or omarchy (the shell's app menu)"
+  [glass]="Glass material: clear, frosted, or liquid (unset = plain card); backgroundOpacity is its tint"
+  [glassTone]="Glass tone: dark or light"
   [shadow]="Soft drop shadow round the dock"
   [shadowStrength]="Drop shadow strength (0-1 or percentage)"
   [zoomSpread]="How far magnification reaches along the row (0.5-2, default 1)"
@@ -73,6 +77,7 @@ declare -A KEY_DESC=(
   [launchFeedback]="Pulse a launched app's icon until its window appears"
   [monitors]="Monitors to show the dock on: \"all\", \"focused\" or [\"DP-1\", ...]"
   [notificationBadges]="Show unread-notification counts on app icons"
+  [hoverPreviews]="Live window thumbnails when hovering an open app"
   [previews]="Live window thumbnails in the right-click menu"
   [animation]="Animation duration in ms (0 = instant)"
   [autohide]="Auto-hide the dock when not hovered"
@@ -99,7 +104,7 @@ declare -A KEY_DESC=(
   [magnify]="Enable fisheye magnification"
   [matchBarCorners]="Sync taskbar corners with dock"
   [matchBarGlow]="Sync taskbar glow with dock"
-  [matchBarOpacity]="Sync taskbar opacity with dock"
+  [matchBarOpacity]="Sync taskbar glass, colours and opacity with dock"
   [monochrome]="Force all icons to monochrome"
   [padding]="Inner padding around icons (theme spaces)"
   [pressure]="Edge-pressure reveal (zero delay)"
@@ -112,10 +117,18 @@ declare -A KEY_DESC=(
   [tileOpacity]="Tile background opacity"
   [tileRadius]="Tile corner radius fraction"
   [tiles]="Show tile background behind icons"
+  [themedIcons]="Use Omarchy's theme-coloured icons, as in its app menu"
   [tintIcons]="Tint pinned icons to theme color"
   [tintRunning]="Tint running icons to theme color"
   [tooltips]="Show tooltip with icon name on hover"
   [zoom]="Magnification strength (0-1 or percentage)"
+  [motion]="How the dock moves: calm, normal, or lively"
+  [mediaControls]="Play, pause and skip in the hover preview of a playing app"
+  [appProgress]="Show progress and unread counts that apps report themselves"
+  [profile]="Always use this profile (unset = pick by monitor and workspace)"
+  [welcomed]="The first-run welcome has been shown"
+  [shortcut]="Keyboard shortcut for the dock: {\"keys\": \"SUPER + ALT + D\"} (null for none)"
+  [settingsAdvanced]="Show the advanced options in the settings window"
   [zoomRaise]="How much icons lift when magnified (0-1)"
 )
 # The plugin's own dir, resolved through any symlink (the configurator is
@@ -124,6 +137,35 @@ declare -A KEY_DESC=(
 SELF="$(readlink -f -- "${BASH_SOURCE[0]}")" || SELF="${BASH_SOURCE[0]}"
 PLUGIN_ROOT="$(cd -- "$(dirname -- "$SELF")/.." && pwd)"
 DEFAULTS="$PLUGIN_ROOT/config/shell.dock.json"
+
+# ---------------------------------------------------------------- profiles
+#
+# profiles: { "<name>": { items, look, monitors, workspaces } }. A profile has
+# its own items and style keys; every other setting is shared. `--profile NAME`
+# in front of a subcommand points it at that profile: reads see the dock as the
+# profile shows it, and writes put items and style keys back into the profile.
+# The taskbar only ever follows the main dock, so a profile reads as unsynced.
+DOCK_PATH=$DOCK
+PROFILE=""
+PROFILE_DEF=""
+
+use_profile() {
+  local name ks
+  jq -e --arg n "$1" "$DOCK_PATH.profiles | type == \"object\" and has(\$n)" "$CFG" >/dev/null 2>&1 ||
+    die "no such profile: $1"
+  PROFILE=$1
+  name=$(jq -cn --arg n "$1" '$n')
+  ks=$(style_keys_json)
+  PROFILE_DEF="def style_key: . as \$k | $ks | index(\$k) != null;
+    def profile_open: .profiles[$name] as \$p
+      | with_entries(select(.key | style_key | not)) + (\$p.look // {}) + {items: (\$p.items // [])};
+    def profile_close(\$base): . as \$r
+      | with_entries(select(.key | (style_key or . == \"items\") | not))
+      + (\$base | with_entries(select(.key | (style_key or . == \"items\"))))
+      | .profiles[$name] += {items: \$r.items, look: (\$r | with_entries(select(.key | style_key)))};"
+  DOCK="($PROFILE_DEF .plugins[] | select(.id==\"animated.dock\") | profile_open
+    + {matchBarOpacity: false, matchBarCorners: false, matchBarGlow: false})"
+}
 
 # ----------------------------------------------------------------- plumbing
 
@@ -200,14 +242,16 @@ lock_config() {
 # 0600 tempfile, and moving that into place would quietly tighten the mode of
 # a file the rest of the shell (and anything else running as you) reads.
 apply() {
-  local expr=$1 tmp
+  local change=$1 expr tmp
+  [[ -n $PROFILE ]] && change=". as \$dock_base | profile_open | ($1) | profile_close(\$dock_base)"
+  expr="$LOOK_DEF $PROFILE_DEF ($DOCK_PATH |= ($change)) | dock_look"
   shift
   tmp=$(mktemp "$CFG.XXXXXX") || return 1
   chmod --reference="$CFG" -- "$tmp" 2>/dev/null || true
 
-  if ! jq "$@" "$DOCK |= ($expr)" "$CFG" >"$tmp"; then
+  if ! jq "$@" "$expr" "$CFG" >"$tmp"; then
     local err
-    err=$(jq "$@" "$DOCK |= ($expr)" "$CFG" 2>&1 >/dev/null)
+    err=$(jq "$@" "$expr" "$CFG" 2>&1 >/dev/null)
     rm -f "$tmp"
     echo "error: update failed — nothing changed." >&2
     [[ -n $err ]] && echo "  jq: $err" >&2
@@ -241,6 +285,7 @@ item_count() { jq -r "$DOCK | .items | length" "$CFG" 2>/dev/null; }
 item_label() {
   jq -r "$DOCK.items[$1] |
     if .spacer == true then \"── divider ──\"
+    elif .folder == true then \"[\(.label // \"Folder\")]\"
     else ((.label // .desktop // .exec // \"(unnamed)\") +
          (if .when then \" (when)\" else \"\" end))
     end" "$CFG" 2>/dev/null
@@ -388,7 +433,7 @@ cmd_pin() {
 
   # Belt and braces — the dock only offers Pin on unclaimed apps, but the
   # CLI can be called by hand.
-  if jq -e --arg k "${appid,,}" "$DOCK | any(.items[]?;
+  if jq -e --arg k "${appid,,}" "$DOCK | any(.items[]? | (., (select(.folder == true) | .items[]?));
         ([.appId // empty] | flatten | map(ascii_downcase) | index(\$k) != null)
         or ((.desktop // empty | ascii_downcase | sub(\"\\\\.desktop$\"; \"\")) == \$k))" \
     "$CFG" >/dev/null 2>&1; then
@@ -494,15 +539,24 @@ cmd_set_icon() {
 # behaviour, items and sync choices are untouched. Opacity, corners and glow
 # go through their own commands so a synced taskbar follows along.
 cmd_preset() {
-  local name=$1 keys opacity corners glow amount focus
+  local name=$1 tone=${2-} keys opacity corners glow amount focus material=""
+  [[ -z $tone || $tone == light || $tone == dark ]] ||
+    die "preset: the glass tone is light or dark (got '$tone')"
   case $name in
     minimal)
       keys='{"border":false,"shadow":false,"tiles":false,"runningIndicator":"line","indicatorColor":"text","focusHighlight":"indicator","labelStyle":"plain","badgeStyle":"dot"}'
       opacity=0.35 corners=rounded glow=false amount=0.5 focus=full
       ;;
-    glass)
-      keys='{"border":true,"borderOpacity":0.35,"shadow":false,"tiles":false,"runningIndicator":"dot","indicatorColor":"accent","focusHighlight":"subtle","labelStyle":"pill","badgeStyle":"count"}'
-      opacity=0.45 corners=rounded glow=true amount=0.35 focus=full
+    glass | frosted | liquid)
+      # macOS-style materials: the glass draws its own rim, so no theme border
+      # or glow, a soft shadow, and neutral indicators.
+      keys='{"border":false,"shadow":true,"shadowStrength":0.35,"tiles":false,"cornerRadius":22,"runningIndicator":"dot","indicatorColor":"text","focusHighlight":"subtle","labelStyle":"pill","badgeStyle":"count"}'
+      corners=rounded glow=false amount=0.5 focus=full
+      case $name in
+        glass) material=clear opacity=0.2 ;;
+        frosted) material=frosted opacity=0.5 ;;
+        liquid) material=liquid opacity=0.12 ;;
+      esac
       ;;
     classic)
       keys='{"border":true,"borderOpacity":1,"shadow":true,"shadowStrength":0.5,"tiles":true,"runningIndicator":"dot","indicatorColor":"accent","focusHighlight":"tile","labelStyle":"pill","badgeStyle":"count"}'
@@ -512,9 +566,17 @@ cmd_preset() {
       keys='{"border":true,"borderOpacity":0.55,"shadow":true,"shadowStrength":0.6,"tiles":false,"edgeGap":12,"runningIndicator":"dots","indicatorColor":"accent","focusHighlight":"indicator","labelStyle":"pill","badgeStyle":"count"}'
       opacity=0.75 corners=pill glow=false amount=0.5 focus=full
       ;;
-    *) die "usage: omarchy-dock-config preset <minimal|glass|classic|floating>" ;;
+    *) die "usage: omarchy-dock-config preset <minimal|classic|floating> | preset <glass|frosted|liquid> [light|dark]" ;;
   esac
-  apply '. + $k' --argjson k "$keys" || exit 1
+  if [[ -n $material ]]; then
+    # With no tone given, keep the one in use (dark to begin with).
+    apply '. + $k + {glass: $m, glassTone: (if $t != "" then $t else (.glassTone // "dark") end)}' \
+      --argjson k "$keys" --arg m "$material" --arg t "$tone" || exit 1
+  else
+    # Leaving glass: its corner radius goes with it.
+    apply '(if .glass then del(.cornerRadius) else . end) | del(.glass, .glassTone) | . + $k' \
+      --argjson k "$keys" || exit 1
+  fi
   cmd_opacity "$opacity" >/dev/null
   cmd_corner_shape "$corners" >/dev/null
   cmd_glow "$glow" >/dev/null
@@ -549,15 +611,10 @@ cmd_style_save() {
   echo "style saved: $name"
 }
 
-cmd_style_apply() {
-  local name=${1-} style
-  style=$(jq -c --arg n "$name" "$DOCK.savedStyles[\$n] // empty" "$CFG" 2>/dev/null)
-  [[ -n $style ]] || die "style-apply: no saved style '$name'"
-  apply 'reduce $ks[] as $k (.; del(.[$k])) + $s' \
-    --argjson ks "$(style_keys_json)" --argjson s "$style" || exit 1
-  # Mirror onto a synced taskbar, defaults standing in for keys the style
-  # never had.
-  local sync_opacity sync_corners sync_glow
+# Mirror a look onto a synced taskbar, defaults standing in for keys it does
+# not have, through the same commands the settings use.
+mirror_sync() {
+  local style=$1 sync_opacity sync_corners sync_glow
   sync_opacity=$(jq -r "$DOCK.matchBarOpacity // false" "$CFG" 2>/dev/null)
   sync_corners=$(jq -r "$DOCK.matchBarCorners // false" "$CFG" 2>/dev/null)
   sync_glow=$(jq -r "$DOCK.matchBarGlow // false" "$CFG" 2>/dev/null)
@@ -568,6 +625,16 @@ cmd_style_apply() {
     cmd_glow_amount "$(jq -r '.glowAmount // 0.5' <<<"$style")" >/dev/null
     cmd_glow_focus "$(jq -r '.glowFocus // "full"' <<<"$style")" >/dev/null
   fi
+  return 0
+}
+
+cmd_style_apply() {
+  local name=${1-} style
+  style=$(jq -c --arg n "$name" "$DOCK.savedStyles[\$n] // empty" "$CFG" 2>/dev/null)
+  [[ -n $style ]] || die "style-apply: no saved style '$name'"
+  apply 'reduce $ks[] as $k (.; del(.[$k])) + $s' \
+    --argjson ks "$(style_keys_json)" --argjson s "$style" || exit 1
+  mirror_sync "$style"
   echo "style applied: $name"
 }
 
@@ -578,6 +645,16 @@ cmd_style_delete() {
   apply 'del(.savedStyles[$n]) | if .savedStyles == {} then del(.savedStyles) else . end' \
     --arg n "$name" || exit 1
   echo "style deleted: $name"
+}
+
+# Put a style back under its name (Undo after deleting one).
+cmd_style_put() {
+  local name=${1-} style=${2-}
+  valid_style_name "$name" || die "style-put: bad style name '$name'"
+  jq -e 'type == "object"' <<<"$style" >/dev/null 2>&1 || die "style-put: not a JSON object"
+  apply '.savedStyles = ((.savedStyles // {}) + {($n): ($s | with_entries(select(.key as $k | $ks | index($k))))})' \
+    --arg n "$name" --argjson s "$style" --argjson ks "$(style_keys_json)" || exit 1
+  echo "style saved: $name"
 }
 
 cmd_style_list() {
@@ -594,22 +671,166 @@ cmd_reset() {
     ((keep)) || keys+=("$k")
   done
   keys+=(glowAmount glowFocus)
-  local sync_opacity sync_corners sync_glow
-  sync_opacity=$(jq -r "$DOCK.matchBarOpacity // false" "$CFG" 2>/dev/null)
-  sync_corners=$(jq -r "$DOCK.matchBarCorners // false" "$CFG" 2>/dev/null)
-  sync_glow=$(jq -r "$DOCK.matchBarGlow // false" "$CFG" 2>/dev/null)
   apply 'reduce $ks[] as $k (.; del(.[$k]))' \
     --argjson ks "$(printf '%s\n' "${keys[@]}" | jq -R . | jq -sc .)" || exit 1
-  # A synced taskbar follows the dock back to its defaults, through the same
-  # commands the popup uses, so the two never disagree after a reset.
-  [[ $sync_opacity == "true" ]] && cmd_opacity 1.0 >/dev/null
-  [[ $sync_corners == "true" ]] && cmd_corner_shape rounded >/dev/null
-  if [[ $sync_glow == "true" ]]; then
-    cmd_glow false >/dev/null
-    cmd_glow_amount 0.5 >/dev/null
-    cmd_glow_focus full >/dev/null
-  fi
+  mirror_sync '{}'
   echo "settings reset to defaults (items kept)"
+}
+
+# Put every setting back as it was in a snapshot of the dock's entry (Undo).
+# Items, saved styles, profiles and the choices a reset keeps are not touched.
+cmd_restore() {
+  local snap=${1-} keys=() k kk keep
+  jq -e 'type == "object"' <<<"$snap" >/dev/null 2>&1 || die "restore: not a JSON object"
+  for k in "${KNOWN_KEYS[@]}" glow glowAmount glowFocus; do
+    keep=0
+    for kk in "${RESET_KEEP[@]}"; do [[ $k == "$kk" ]] && keep=1; done
+    ((keep)) || keys+=("$k")
+  done
+  local ks
+  ks=$(printf '%s\n' "${keys[@]}" | jq -R . | jq -sc .)
+  snap=$(jq -c --argjson ks "$ks" 'with_entries(select(.key as $k | $ks | index($k)))' <<<"$snap")
+  apply 'reduce $ks[] as $k (.; del(.[$k])) + $s' --argjson ks "$ks" --argjson s "$snap" || exit 1
+  mirror_sync "$snap"
+  echo "settings restored"
+}
+
+# ------------------------------------------------------------- share codes
+#
+# A look as one line of text: "ADOCK1." and base64url of gzipped
+# {"n": name, "s": {style keys}}. A code comes from a stranger, so importing
+# one keeps nothing but known style keys holding a boolean, a number inside
+# that key's range or a short plain word.
+SHARE_PREFIX="ADOCK1."
+
+cmd_style_export() {
+  local name=${1-} json
+  if [[ -n $name ]]; then
+    json=$(jq -c --arg n "$name" "$DOCK.savedStyles[\$n] // empty | {n: \$n, s: .}" "$CFG" 2>/dev/null)
+    [[ -n $json ]] || die "style-export: no saved style '$name'"
+  else
+    json=$(jq -c --argjson ks "$(style_keys_json)" \
+      "$DOCK | {n: \"Shared look\", s: with_entries(select(.key as \$k | \$ks | index(\$k)))}" "$CFG") || exit 1
+  fi
+  printf '%s%s\n' "$SHARE_PREFIX" "$(printf '%s' "$json" | gzip -9n | base64 -w0 | tr '+/' '-_' | tr -d '=')"
+}
+
+cmd_style_import() {
+  local code json name base n=2
+  code=$(printf '%s' "${1-}" | tr -d '[:space:]')
+  [[ $code == "$SHARE_PREFIX"* && ${#code} -le 4096 ]] || die "That is not a dock style code."
+  code=${code#"$SHARE_PREFIX"}
+  [[ $code =~ ^[A-Za-z0-9_-]+$ ]] || die "That is not a dock style code."
+  while ((${#code} % 4)); do code+="="; done
+  json=$(printf '%s' "$code" | tr -- '-_' '+/' | base64 -d 2>/dev/null | gzip -dc 2>/dev/null | head -c 65536 |
+    jq -ce --argjson ks "$(style_keys_json)" '
+      {iconSize: [16, 128], edgeGap: [0, 200], padding: [0, 60], spacing: [0, 60],
+       cornerRadius: [0, 100], animation: [0, 2000], zoomSpread: [0.5, 2]} as $range
+      | {n: (.n | if type == "string" then . else "" end),
+         s: (.s | with_entries(select(
+           .key as $k | .value as $v | ($ks | index($k)) and
+           (($v | type) == "boolean"
+            or (($v | type) == "number" and $v >= ($range[$k] // [0, 100])[0] and $v <= ($range[$k] // [0, 100])[1])
+            or (($v | type) == "string" and ($v | test("^[A-Za-z]{1,16}$")))))))}
+      | select(.s | length > 0)' 2>/dev/null) || die "That style code is damaged or incomplete."
+  name=$(jq -r .n <<<"$json")
+  valid_style_name "$name" || name="Shared look"
+  # Never over one of the user's own.
+  base=${name:0:28}
+  while jq -e --arg n "$name" "$DOCK.savedStyles // {} | has(\$n)" "$CFG" >/dev/null 2>&1; do
+    name="$base $n"
+    n=$((n + 1))
+  done
+  apply '.savedStyles = ((.savedStyles // {}) + {($n): $s})' \
+    --arg n "$name" --argjson s "$(jq -c .s <<<"$json")" || exit 1
+  cmd_style_apply "$name"
+}
+
+# ----------------------------------------------------------------- folders
+#
+# { "folder": true, "label": "...", "items": [ <app items> ] }. Only things
+# that launch go in one; a folder left with a single app becomes that app.
+FOLDER_DEF='def groupable: (.spacer or .showApps or .trash or .folder) | not;
+  def tidy_folder: if (.items | length) == 1 then .items[0] else . end;'
+
+cmd_group() {
+  local from=$1 to=$2
+  valid_index "$from" && valid_index "$to" && [[ $from != "$to" ]] ||
+    die "usage: omarchy-dock-config group <from> <to> (0-based)"
+  jq -e "$FOLDER_DEF $DOCK.items | (.[$from] | groupable) and (.[$to] | groupable or .folder == true)" \
+    "$CFG" >/dev/null 2>&1 || die "group: only apps can go in a folder"
+  apply "$FOLDER_DEF .items |= (.[$from] as \$x
+    | .[$to] |= (if .folder then .items += [\$x] else {folder: true, label: \"Folder\", items: [., \$x]} end)
+    | del(.[$from]))" || exit 1
+  echo "grouped: $from -> $to"
+}
+
+# Pin an app straight into a folder (or onto an app, making one).
+cmd_group_app() {
+  local appid=$1 to=$2 before
+  [[ -n $appid ]] && valid_index "$to" || die "usage: omarchy-dock-config group-app <appId> <index>"
+  before=$(item_count)
+  cmd_pin "$appid" >/dev/null || exit 1
+  [[ $(item_count) -gt $before ]] || die "group-app: $appid is already pinned"
+  cmd_group "$before" "$to"
+}
+
+cmd_ungroup() {
+  local idx=$1
+  valid_index "$idx" && jq -e "$DOCK.items[$idx].folder == true" "$CFG" >/dev/null 2>&1 ||
+    die "usage: omarchy-dock-config ungroup <index> (of a folder)"
+  apply ".items |= (.[:$idx] + .[$idx].items + .[$idx + 1:])" || exit 1
+  echo "ungrouped [$idx]"
+}
+
+# Move one app out of a folder, to just after it.
+cmd_folder_take() {
+  local idx=$1 sub=$2
+  valid_index "$idx" && [[ $sub =~ ^[0-9]+$ ]] &&
+    jq -e "$DOCK.items[$idx] | .folder == true and (.items | length) > $sub" "$CFG" >/dev/null 2>&1 ||
+    die "usage: omarchy-dock-config folder-take <index> <position>"
+  apply "$FOLDER_DEF .items |= (.[$idx].items[$sub] as \$x
+    | .[:$idx] + [.[$idx] | del(.items[$sub]) | tidy_folder] + [\$x] + .[$idx + 1:])" || exit 1
+  echo "taken out of the folder: [$idx][$sub]"
+}
+
+# ---------------------------------------------------------- profile commands
+
+cmd_profile_save() {
+  local name
+  name=$(printf '%s' "${1-}" | sed 's/^[[:space:]]*//; s/[[:space:]]*$//')
+  valid_style_name "$name" ||
+    die "profile-save: a name of 1-32 letters, digits, spaces, '.', '_' or '-' (got '$name')"
+  local copy
+  copy=$(jq -c --argjson ks "$(style_keys_json)" \
+    "$DOCK | {items: (.items // []), look: with_entries(select(.key as \$k | \$ks | index(\$k)))}" "$CFG") || exit 1
+  # The new profile is a copy of the dock on show, written beside the others.
+  PROFILE=""
+  apply '.profiles = ((.profiles // {}) | .[$n] = ((.[$n] // {monitors: [], workspaces: []}) + $c)) | .profile = $n' \
+    --arg n "$name" --argjson c "$copy" || exit 1
+  echo "profile saved: $name"
+}
+
+cmd_profile_delete() {
+  local name=${1-}
+  jq -e --arg n "$name" "$DOCK_PATH.profiles // {} | has(\$n)" "$CFG" >/dev/null 2>&1 ||
+    die "profile-delete: no such profile '$name'"
+  apply 'del(.profiles[$n]) | if .profiles == {} then del(.profiles) else . end
+    | if .profile == $n then del(.profile) else . end' --arg n "$name" || exit 1
+  echo "profile deleted: $name"
+}
+
+# Where a profile takes over by itself: a list of monitor names, or of
+# workspace names.
+cmd_profile_rule() {
+  local name=${1-} kind=${2-} list=${3-}
+  [[ $kind == monitors || $kind == workspaces ]] &&
+    jq -e 'type == "array" and all(.[]; type == "string" and length <= 64)' <<<"$list" >/dev/null 2>&1 ||
+    die "usage: omarchy-dock-config profile-rule <name> <monitors|workspaces> <json array of names>"
+  jq -e --arg n "$name" "$DOCK_PATH.profiles // {} | has(\$n)" "$CFG" >/dev/null 2>&1 ||
+    die "profile-rule: no such profile '$name'"
+  apply '.profiles[$n][$k] = $l' --arg n "$name" --arg k "$kind" --argjson l "$list" || exit 1
+  echo "profile $name: $kind = $list"
 }
 
 cmd_add() {
@@ -796,6 +1017,13 @@ cmd_set() {
   echo "$value" | jq -e '.' >/dev/null 2>&1
   rc=$?
   [[ $rc -ge 2 ]] && die "set: not valid JSON: $value"
+  # The dock hands these keys to Hyprland, so only a plain combination passes.
+  if [[ $key == "shortcut" && $value != "null" ]]; then
+    echo "$value" | jq -e 'type == "object" and (.keys | type == "string"
+      and test("^((SUPER|CTRL|ALT|SHIFT) \\+ ){0,4}([A-Z0-9]|F[0-9]{1,2}|code:[0-9]{1,3}|SPACE|TAB|RETURN|BACKSPACE|DELETE|INSERT|HOME|END|PRIOR|NEXT|LEFT|RIGHT|UP|DOWN|PRINT|PAUSE)$")
+      and (contains("\n") | not))' >/dev/null 2>&1 ||
+      die "set: shortcut must look like {\"keys\": \"SUPER + ALT + D\"}: $value"
+  fi
   if [[ $(echo "$value" | jq -c .) == "null" ]]; then
     apply "del(.$key)" || exit 1
     echo "unset: $key"
@@ -812,12 +1040,33 @@ cmd_state() {
     die "no entry for animated.dock in $CFG (the plugin is not enabled)"
 }
 
+# Every write ends with dock_look, so a synced taskbar can never disagree with
+# the dock whichever command changed it. While "Sync taskbar opacity" is on and
+# a cloned bar is active it mirrors the dock's material: bar.dockLook (card,
+# clear, frosted or liquid) and bar.dockTone. bar.background is held at
+# "opaque" meanwhile, so Omarchy's own glassy blur and its clear mode's
+# wallpaper-matched text stay out of the way; what the user had is kept in
+# bar.dockBackground and put back when the sync ends.
+# shellcheck disable=SC2016 # jq variables
+LOOK_DEF='def dock_look:
+  ([.plugins[]? | select(.id == "animated.dock")][0] // {}) as $d
+  | if (.bar | type) != "object" then .
+    elif $d.matchBarOpacity == true and (.bar.id // "omarchy.bar") != "omarchy.bar" then
+      .bar |= ((if .background != "opaque" or (has("dockLook") | not) then .dockBackground = .background else . end)
+        | .background = "opaque"
+        | .dockLook = (if $d.glass == "clear" or $d.glass == "frosted" or $d.glass == "liquid" then $d.glass else "card" end)
+        | .dockTone = (if $d.glassTone == "light" then "light" else "dark" end))
+    elif .bar | has("dockLook") then
+      .bar |= ((if .dockBackground == null then del(.background) else .background = .dockBackground end)
+        | del(.dockBackground, .dockLook, .dockTone))
+    else . end;'
+
 # Apply a full-document jq filter with the same atomic-write and validity
 # checks as apply(). Unlike apply(), it is not scoped to the dock entry:
 # it may touch `.bar` and the dock entry together in one atomic write (one
 # shell reload, not two). The dock entry must survive whatever it does.
 apply_bar() {
-  local expr=$1 tmp
+  local expr="$LOOK_DEF ($1) | dock_look" tmp
   shift
   tmp=$(mktemp "$CFG.XXXXXX") || return 1
   chmod --reference="$CFG" -- "$tmp" 2>/dev/null || true
@@ -917,6 +1166,14 @@ prop = '''
     Border.surfaceSpec("popups", "border", Color.popups.border, Math.max(1, Style.space(2))))
   // At full opacity the base color keeps a glassy bar's own alpha; a synced
   // opacity below 1 replaces it, the way the dock's card does.
+  // The dock's material (bar.dockLook / bar.dockTone): its glass, or its plain
+  // card in the popup colours, with the text colour that goes with it.
+  property string dockLook: ""
+  property bool dockLight: false
+  readonly property bool dockSynced: dockLook !== ""
+  readonly property bool dockGlass: dockSynced && dockLook !== "card"
+  readonly property color dockBase: dockGlass ? (dockLight ? "#fafafc" : "#1c1c1e") : Commons.Color.popups.background
+  readonly property color dockInk: dockGlass ? (dockLight ? "#1d1d1f" : "#f5f5f7") : Commons.Color.popups.text
   readonly property color barSurfaceColor: {
     var base = root.glassy ? root.glassBackground : root.background
     return root.backgroundOpacity >= 1 ? base : Util.alpha(base, root.backgroundOpacity)
@@ -924,7 +1181,13 @@ prop = '''
 '''
 
 fn_anchor = r'^  function setRequestedTransparency\(value\) \{$'
-fn = '''  function setBackgroundOpacity(opacity) {
+fn = '''  function setDockLook(look, tone) {
+    var s = String(look || "")
+    root.dockLook = ["card", "clear", "frosted", "liquid"].indexOf(s) >= 0 ? s : ""
+    root.dockLight = String(tone || "") === "light"
+  }
+
+  function setBackgroundOpacity(opacity) {
     var n = Number(opacity)
     if (!isFinite(n) || n < 0) {
       root.backgroundOpacity = 1.0
@@ -967,7 +1230,8 @@ call_anchor = r'^    setRequestedTransparency\(look === "none"\)$'
 call = '''    setRequestedTransparency(look === "none")
     root.setBackgroundOpacity(config.backgroundOpacity)
     root.setBarCorners(config.cornerShape, config.cornerRadius)
-    root.setBarGlow(config.glow, config.glowAmount, config.glowFocus)'''
+    root.setBarGlow(config.glow, config.glowAmount, config.glowFocus)
+    root.setDockLook(config.dockLook, config.dockTone)'''
 
 surface_old = '''      Rectangle {
         anchors.fill: parent
@@ -1009,9 +1273,48 @@ surface_new = '''      // Border glow: the same four-stroke halo the dock paints
       Rectangle {
         id: barBackgroundSurface
         anchors.fill: parent
-        color: root.transparent ? "transparent" : root.barSurfaceColor
+        color: root.transparent || dockGlassSurface.status === Loader.Ready ? "transparent" : root.barSurfaceColor
         radius: root.barCornerRadius
+      }
+
+      // The dock's own glass and blur, loaded from the dock plugin. Without
+      // it (the dock removed) the plain surface above stays.
+      Loader {
+        id: dockGlassSurface
+        anchors.fill: parent
+        source: root.dockGlass ? Qt.resolvedUrl("../animated.dock/GlassSurface.qml") : ""
+        onLoaded: {
+          item.material = Qt.binding(function() { return root.dockLook })
+          item.light = Qt.binding(function() { return root.dockLight })
+          item.tint = Qt.binding(function() { return root.backgroundOpacity })
+          item.radius = Qt.binding(function() {
+            return Math.min(root.barCornerRadius, barStrip.width / 2, barStrip.height / 2)
+          })
+        }
+      }
+      Loader {
+        source: root.dockLook === "frosted" || root.dockLook === "liquid"
+          ? Qt.resolvedUrl("../animated.dock/GlassBlur.qml") : ""
+        onLoaded: {
+          item.card = barBackgroundSurface
+          item.radius = Qt.binding(function() {
+            return Math.round(Math.min(root.barCornerRadius, barStrip.width / 2, barStrip.height / 2))
+          })
+          item.active = Qt.binding(function() { return barStrip.opacity > 0.4 })
+          item.window = barWindow
+        }
       }'''
+
+# The bar's own colours, which its widgets read too, and the fill behind the
+# Quake console.
+color_edits = [
+    ("  property color themeForeground: Commons.Color.bar.text\n",
+     "  property color themeForeground: root.dockSynced ? root.dockInk : Commons.Color.bar.text\n"),
+    ("  property color background: Commons.Color.bar.background\n",
+     "  property color background: root.dockSynced ? root.dockBase : Commons.Color.bar.background\n"),
+    ("visible: opacity > 0 && (root.transparent || root.glassy)\n",
+     "visible: opacity > 0 && (root.transparent || root.glassy || root.dockGlass)\n"),
+]
 
 m = find_once(prop_anchor, "urgent-property")
 src = src[:m.end()] + prop + src[m.end():]
@@ -1029,6 +1332,12 @@ if count != 1:
     sys.exit(1)
 src = src.replace(surface_old, surface_new, 1)
 
+# A bar without one of these lines keeps its own colour there; the sync still
+# works.
+for old, new in color_edits:
+    if src.count(old) == 1:
+        src = src.replace(old, new, 1)
+
 if src.count("{") != src.count("}"):
     print("patch_bar: brace balance broken after edit", file=sys.stderr)
     sys.exit(1)
@@ -1038,7 +1347,8 @@ open(p, "w", encoding="utf-8").write(src)
 PY
   grep -q 'function setBackgroundOpacity' "$qml" &&
     grep -q 'function setBarCorners' "$qml" &&
-    grep -q 'function setBarGlow' "$qml"
+    grep -q 'function setBarGlow' "$qml" &&
+    grep -q 'function setDockLook' "$qml"
 }
 
 # Where the first-party bar plugin lives. `omarchy plugin clone` copies from
@@ -1287,13 +1597,14 @@ ensure_bar_supported() {
   hash=$(sha256sum -- "$stock/Bar.qml" 2>/dev/null | awk '{print $1}')
 
   # Refresh a dock-created clone whenever the stock bar it was copied from has
-  # changed. Without this the clone freezes at its creation date and slowly
+  # changed, or an older dock patched it before it could follow the glass. Without this the clone freezes at its creation date and slowly
   # loses widgets and APIs as Omarchy updates the bar. A clone whose Bar.qml
   # no longer matches the generated-hash marker has been edited by hand, so it
   # is left alone rather than overwritten. Only a clone the dock owns is ever
   # refreshed — a user's own bar is never rewritten here.
   if dock_owns_clone "$dir" && [[ -n $hash ]] &&
-    [[ "$(cat "$dir/.animated-dock-source" 2>/dev/null)" != "$hash" ]]; then
+    { [[ "$(cat "$dir/.animated-dock-source" 2>/dev/null)" != "$hash" ]] ||
+      ! grep -q 'function setDockLook' "$dir/Bar.qml"; }; then
     if [[ -f $dir/.animated-dock-generated && -f $dir/Bar.qml ]] &&
       [[ "$(sha256sum -- "$dir/Bar.qml" | awk '{print $1}')" != "$(cat "$dir/.animated-dock-generated")" ]]; then
       echo "animated-dock: taskbar clone '$bar_id' has local Bar.qml changes — not refreshing it." >&2
@@ -1335,6 +1646,15 @@ ensure_bar_supported() {
     require omarchy-shell
     omarchy-shell shell enablePlugin "$bar_id" "" >/dev/null 2>&1 ||
       die "could not activate the cloned taskbar '$bar_id'"
+    # The shell saves that switch to shell.json in the background. Wait for it,
+    # or the setting written next and the switch would overwrite each other.
+    local tries
+    for ((tries = 0; tries < 60; tries++)); do
+      [[ "$(jq -r '.bar.id // empty' "$CFG" 2>/dev/null)" == "$bar_id" ]] && break
+      sleep 0.05
+    done
+    [[ "$(jq -r '.bar.id // empty' "$CFG" 2>/dev/null)" == "$bar_id" ]] ||
+      die "the shell did not save the switch to '$bar_id' — try the sync toggle again"
     BAR_INSTALLED=1
   fi
 }
@@ -1707,20 +2027,43 @@ cmd_refresh_bar() {
   dock_owns_clone "$PLUGINS_DIR/$bar_id" || return 0
 
   ensure_bar_supported
+  # A config from before the taskbar followed the dock's material: any write
+  # fills it in (dock_look), and only the first load needs one.
+  if jq -e "$DOCK.matchBarOpacity == true" "$CFG" >/dev/null 2>&1 &&
+    ! jq -e '.bar | has("dockLook")' "$CFG" >/dev/null 2>&1; then
+    apply_bar '.' || return 1
+  fi
   if ((BAR_INSTALLED)); then
     restart_shell_after_install "Taskbar refreshed from the current Omarchy bar."
   fi
   return 0
 }
 
+if [[ ${1-} == --profile ]]; then
+  [[ -n ${2-} && -n ${3-} ]] || die "usage: omarchy-dock-config --profile <name> <subcommand> ..."
+  WANT_PROFILE=$2
+  shift 2
+  # Shared by every profile, or about the taskbar: these always mean the main dock.
+  case $1 in
+    bar-* | matchbar-* | ensure-bar | consent-bar | refresh-bar | seed-defaults | profile-delete | profile-rule) WANT_PROFILE="" ;;
+  esac
+else
+  WANT_PROFILE=""
+fi
+
 if [[ $# -gt 0 ]]; then
   # Read-only subcommands skip the write lock; everything else is serialized.
   # `refresh-bar` can rebuild a clone and restart the shell, so it takes the
   # lock like every other writer.
   case $1 in
-    -h | --help | help | state | default-items | style-list) ;;
+    -h | --help | help | state | default-items | style-list | style-export) ;;
     *) lock_config ;;
   esac
+  if [[ -n $WANT_PROFILE ]]; then
+    require jq
+    [[ -f $CFG ]] || die "No shell.json at $CFG"
+    use_profile "$WANT_PROFILE"
+  fi
   case $1 in
     pin)
       require jq
@@ -1781,11 +2124,77 @@ if [[ $# -gt 0 ]]; then
       [[ -f $CFG ]] || die "No shell.json at $CFG"
       cmd_style_list
       ;;
+    restore)
+      require jq
+      [[ -f $CFG ]] || die "No shell.json at $CFG"
+      shift
+      cmd_restore "${1-}"
+      ;;
+    style-put)
+      require jq
+      [[ -f $CFG ]] || die "No shell.json at $CFG"
+      shift
+      cmd_style_put "${1-}" "${2-}"
+      ;;
+    style-export)
+      require jq
+      [[ -f $CFG ]] || die "No shell.json at $CFG"
+      shift
+      cmd_style_export "${1-}"
+      ;;
+    style-import)
+      require jq
+      [[ -f $CFG ]] || die "No shell.json at $CFG"
+      shift
+      cmd_style_import "${1-}"
+      ;;
+    group)
+      require jq
+      [[ -f $CFG ]] || die "No shell.json at $CFG"
+      shift
+      cmd_group "${1-}" "${2-}"
+      ;;
+    group-app)
+      require jq
+      [[ -f $CFG ]] || die "No shell.json at $CFG"
+      shift
+      cmd_group_app "${1-}" "${2-}"
+      ;;
+    ungroup)
+      require jq
+      [[ -f $CFG ]] || die "No shell.json at $CFG"
+      shift
+      cmd_ungroup "${1-}"
+      ;;
+    folder-take)
+      require jq
+      [[ -f $CFG ]] || die "No shell.json at $CFG"
+      shift
+      cmd_folder_take "${1-}" "${2-}"
+      ;;
+    profile-save)
+      require jq
+      [[ -f $CFG ]] || die "No shell.json at $CFG"
+      shift
+      cmd_profile_save "${1-}"
+      ;;
+    profile-delete)
+      require jq
+      [[ -f $CFG ]] || die "No shell.json at $CFG"
+      shift
+      cmd_profile_delete "${1-}"
+      ;;
+    profile-rule)
+      require jq
+      [[ -f $CFG ]] || die "No shell.json at $CFG"
+      shift
+      cmd_profile_rule "${1-}" "${2-}" "${3-}"
+      ;;
     preset)
       require jq
       [[ -f $CFG ]] || die "No shell.json at $CFG"
       shift
-      cmd_preset "${1:-}"
+      cmd_preset "${1:-}" "${2:-}"
       ;;
     reset)
       require jq
@@ -1904,13 +2313,27 @@ newest five) — and the shell hot-reloads the change on save.
   rename <index> <label>  set a pinned item's label ("" clears it)
   set-icon <index> <icon>  icon name, file path, Nerd Font glyph, or
                        "default" for the app's own icon
-  preset <name>          a whole look at once: minimal, glass, classic,
-                       floating (appearance keys only)
+  preset <name>          a whole look at once: minimal, classic, floating
+                       (appearance keys only)
+  preset <glass> [tone]  macOS-style glass: glass, frosted or liquid, in
+                       light or dark (default: the tone in use, else dark)
   style-save <name>      save the current look under your own name
                        (an existing name is overwritten)
   style-apply <name>     switch to a saved look
   style-delete <name>    forget a saved look
+  style-put <name> <json>  save a look given as JSON
   style-list             print the saved looks' names
+  style-export [name]    print a look (default: the current one) as a code
+  style-import <code>    save and apply a look from someone else's code
+  group <from> <to>      put an app in a folder with another (or in a folder)
+  group-app <appId> <index>  pin an app straight into a folder
+  ungroup <index>        put a folder's apps back on the dock
+  folder-take <index> <position>  move one app out of a folder
+  profile-save <name>    copy the dock on show to a profile and switch to it
+  profile-delete <name>  forget a profile
+  profile-rule <name> <monitors|workspaces> <json>  where it takes over
+  --profile <name> <subcommand>  edit that profile's items and look
+  restore <json>         put the settings back from a copy of the entry
   reset                  every setting back to its default (items and
                        taskbar-sync choices kept)
   set <key> <json>       set a dock-level setting; "null" deletes a key
@@ -1968,6 +2391,7 @@ Item forms in items[]:
   { "exec": "cmd", "icon": "...", "label": "..." }  run any command
   { "exec": "cmd", "glyph": "NICON" }     a Nerd Font glyph instead of an icon
   { "showApps": true }                    the app grid (see appsMenu)
+  { "folder": true, "label": "...", "items": [...] }  a folder of apps
   { "trash": true }                       open the trash in the file manager
   { "spacer": true }                      divider rule
   { "when": "<cmd>" }                     show only while the command exits 0

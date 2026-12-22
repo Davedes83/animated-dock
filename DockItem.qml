@@ -52,6 +52,9 @@ Item {
   readonly property int badge: isRule ? 0 : dock.badgeCount(modelData, entry)
 
   // The focused app (one of its windows has keyboard focus).
+  readonly property real progress: isRule ? -1 : dock.progressOf(modelData, entry)
+  readonly property bool keyed: dock.keyNav && dock.keyIndex === index
+  readonly property int keyNumber: dock.keyNav && !isRule ? dock.keyStops.indexOf(index) + 1 : 0
   readonly property bool focusedApp: !isRule && wins.length > 0 && dock.hasActiveWindow(modelData)
 
   // Grow-in / shrink-away (Dock.animateIcons): a running-section icon whose
@@ -67,6 +70,7 @@ Item {
     property: "presence"
     duration: Math.max(1, cell.dock.animMs + 80)
     easing.type: Easing.OutBack
+    easing.overshoot: cell.dock.motionBounce
   }
   Component.onCompleted: {
     dock.registerCell(cell)
@@ -86,20 +90,16 @@ Item {
   readonly property bool isApps: Util.isPlainObject(modelData) && modelData.showApps === true
   readonly property bool isTrash: Util.isPlainObject(modelData) && modelData.trash === true
   readonly property bool isStatic: isApps || isTrash
+  readonly property bool isFolder: dock.isFolder(modelData)
+  // A dragged app is resting here, about to share a folder.
+  readonly property bool merging: dock.folderTarget === index
 
   // Whether this item's icon is colorized to the theme. Per-item `tint`
   // wins; monochrome forces tinting on, running-section items follow
   // tintRunning and pinned ones tintIcons. Glyphs are already ink-coloured
   // and ignore all of it. Trash fills/drains by its own palette.
-  readonly property bool tinted: {
-    var t = Util.isPlainObject(modelData) ? modelData.tint : undefined
-    if (typeof t === "boolean") return t
-    if (dock.monochrome) return true
-    return isRunning ? dock.tintRunning : dock.tintIcons
-  }
-  // A Nerd Font glyph standing in for an icon file. Plenty of worthwhile
-  // dock entries — a script, an RDP session, a kill switch — have no icon
-  // on disk to point at.
+  readonly property bool tinted: dock.itemTinted(modelData)
+
   readonly property string glyph: {
     if (cell.isApps) return "󰀻"
     // Full or empty, watched live (Dock.trashFull).
@@ -174,7 +174,7 @@ Item {
     anchors.centerIn: parent
     width:  cell.dock.vertical ? Math.round(cell.dock.slot * 0.6) : cell.dock.ruleWidth
     height: cell.dock.vertical ? cell.dock.ruleWidth : Math.round(cell.dock.slot * 0.6)
-    color: Util.alpha(Commons.Color.popups.text, cell.isDivider ? 0.4 : 0.25)
+    color: Util.alpha(cell.dock.cardInk, cell.isDivider ? 0.4 : 0.25)
   }
 
   // Tile and artwork share one parent so the fisheye scale moves them
@@ -239,15 +239,15 @@ Item {
     // hover magnify stays a single 140 ms glide.
     Behavior on scale {
       enabled: !cell.dock.fisheyeActive && !cell.dock.fishSmoothing
-      NumberAnimation { duration: dock.animMs; easing.type: Easing.OutCubic }
+      NumberAnimation { duration: dock.animMs; easing.type: Easing.OutBack; easing.overshoot: dock.motionBounce }
     }
     Behavior on x {
       enabled: !cell.dock.fisheyeActive && !cell.dock.fishSmoothing && !cell.urgent
-      NumberAnimation { duration: dock.animMs; easing.type: Easing.OutCubic }
+      NumberAnimation { duration: dock.animMs; easing.type: Easing.OutBack; easing.overshoot: dock.motionBounce }
     }
     Behavior on y {
       enabled: !cell.dock.fisheyeActive && !cell.dock.fishSmoothing && !cell.urgent
-      NumberAnimation { duration: dock.animMs; easing.type: Easing.OutCubic }
+      NumberAnimation { duration: dock.animMs; easing.type: Easing.OutBack; easing.overshoot: dock.motionBounce }
     }
 
     // The uniform container. Icons come in circles, squares and bare
@@ -258,7 +258,7 @@ Item {
       visible: cell.dock.tiles
       anchors.fill: parent
       radius: cell.dock.tileRadiusPx
-      color: Util.alpha(Commons.Color.popups.text, cell.dock.tileOpacity)
+      color: Util.alpha(cell.dock.cardInk, cell.dock.tileOpacity)
       borderSpec: Border.none()
     }
 
@@ -302,17 +302,118 @@ Item {
         : cell.glyphSize
     }
 
+    Rectangle {
+      visible: cell.keyed
+      anchors.fill: parent
+      anchors.margins: -Style.space(3)
+      radius: Math.round(width * 0.26)
+      color: Util.alpha(Commons.Color.accent, 0.2)
+      border.width: 2
+      border.color: Commons.Color.accent
+    }
+
+    // A folder (or a folder in the making): a tile, with the apps in small.
+    Rectangle {
+      anchors.centerIn: parent
+      width: Math.round(parent.width * (cell.merging ? 1.14 : 0.96))
+      height: width
+      visible: cell.merging || (cell.isFolder && cell.glyph === "")
+      radius: Math.round(width * 0.24)
+      color: Util.alpha(cell.merging ? Commons.Color.accent : cell.dock.cardInk, cell.merging ? 0.28 : 0.13)
+      border.width: 1
+      border.color: Util.alpha(cell.merging ? Commons.Color.accent : cell.dock.cardInk, cell.merging ? 0.8 : 0.16)
+      Behavior on width { NumberAnimation { duration: cell.dock.animMs; easing.type: Easing.OutBack; easing.overshoot: cell.dock.motionBounce } }
+    }
+    Grid {
+      id: minis
+      visible: cell.isFolder && cell.glyph === ""
+      anchors.centerIn: parent
+      columns: 2
+      spacing: Math.max(2, Math.round(art.width * 0.07))
+      Repeater {
+        model: minis.visible ? (cell.modelData.items || []).slice(0, 4) : []
+        delegate: Item {
+          id: mini
+          required property var modelData
+          readonly property string glyph: modelData.glyph ? String(modelData.glyph) : ""
+          width: Math.round(art.width * 0.34)
+          height: width
+          TintedIcon {
+            visible: mini.glyph === ""
+            anchors.fill: parent
+            opacity: cell.dock.iconOpacity
+            source: mini.glyph === "" ? cell.dock.itemIcon(mini.modelData, cell.dock.desktopEntry(mini.modelData)) : ""
+            sourceOversample: cell.dock.slot
+            tinted: cell.dock.itemTinted(mini.modelData)
+            ink: cell.dock.glyphColor
+          }
+          Text {
+            visible: mini.glyph !== ""
+            anchors.centerIn: parent
+            text: mini.glyph
+            color: cell.dock.glyphColor
+            font.family: Style.font.resolvedFamily
+            font.pixelSize: Math.round(parent.width * 0.8)
+          }
+        }
+      }
+    }
+
     TintedIcon {
-      visible: cell.glyph === ""
+      visible: cell.glyph === "" && !cell.isFolder
       anchors.centerIn: parent
       width: art.box
       height: art.box
       opacity: cell.dock.iconOpacity
-      source: (cell.isRule || cell.glyph !== "") ? "" : cell.dock.itemIcon(cell.modelData, cell.entry)
+      source: (cell.isRule || cell.isFolder || cell.glyph !== "") ? "" : cell.dock.itemIcon(cell.modelData, cell.entry)
       // Oversampled so the fisheye scale stays crisp on raster icons.
       sourceOversample: cell.dock.slot * 2
       tinted: cell.tinted
       ink: iconHover.hovered ? Commons.Color.accent : cell.dock.glyphColor
+    }
+  }
+
+  // Progress an app reports: a bar across the foot of its icon.
+  Rectangle {
+    visible: opacity > 0
+    opacity: cell.progress >= 0 ? cell.presence : 0
+    Behavior on opacity { NumberAnimation { duration: cell.dock.fadeMs } }
+    x: art.x + Math.round((art.width - width) / 2)
+    y: art.y + art.height - height - Math.round(art.height * 0.06)
+    width: Math.round(art.width * 0.8)
+    height: Math.max(5, Math.round(art.height * 0.13))
+    radius: height / 2
+    color: Util.alpha(Commons.Color.popups.background, 0.9)
+    border.width: 1
+    border.color: Util.alpha(Commons.Color.popups.text, 0.3)
+    Rectangle {
+      x: 1
+      y: 1
+      height: parent.height - 2
+      width: Math.max(height, Math.round((parent.width - 2) * Math.max(0, cell.progress)))
+      radius: height / 2
+      color: Commons.Color.accent
+      Behavior on width { NumberAnimation { duration: cell.dock.fadeMs } }
+    }
+  }
+  // The number that opens it, while the keyboard has the dock.
+  Rectangle {
+    visible: cell.keyNumber > 0 && cell.keyNumber <= 9
+    x: art.x - Math.round(width * 0.15)
+    y: art.y - Math.round(height * 0.15)
+    width: Math.max(14, Math.round(cell.dock.slot * 0.32))
+    height: width
+    radius: Math.round(width * 0.3)
+    color: Commons.Color.popups.background
+    border.width: 1
+    border.color: Util.alpha(Commons.Color.popups.text, 0.35)
+    Text {
+      anchors.centerIn: parent
+      text: cell.keyNumber
+      color: Commons.Color.popups.text
+      font.family: Style.font.resolvedFamily
+      font.pixelSize: Math.round(parent.height * 0.66)
+      font.bold: true
     }
   }
 
@@ -338,7 +439,7 @@ Item {
     // gesture is dropped and only a plain release commits.
     onActiveChanged: {
       if (active) {
-        cell.dock.beginDrag(cell, centroid.scenePosition.x, centroid.scenePosition.y)
+        cell.dock.beginDrag(cell, centroid.scenePressPosition.x, centroid.scenePressPosition.y)
       } else if (cell.holdMenu || cell.sweeping) {
         cell.dock.cancelDrag()
       } else {
@@ -359,7 +460,8 @@ Item {
 
     onHoveredChanged: {
       if (hovered) cell.dock.onIconHovered(cell)
-      if (cell.dock.dragging) return
+      else cell.dock.onIconLeft(cell)
+      if (cell.dock.dragging || cell.dock.keyNav) return
       if (hovered) {
         cell.dock.hoveredLabel = cell.label
         var c = cell.mapToItem(null, cell.width / 2, cell.height / 2)
@@ -394,6 +496,40 @@ Item {
   // surface takes no keyboard focus, so Ctrl arrives unpressed; both are
   // here for whichever input lands). Both open a new window of the app.
   // Exception: middle-click on the Apps icon opens the Omarchy menu.
+  // A file dragged in from a file manager or browser.
+  DropArea {
+    id: fileDrop
+    anchors.fill: parent
+    enabled: !cell.isRule
+    readonly property bool ready: containsDrag && cell.dock.acceptsFiles(cell.modelData, cell.entry)
+    property bool counted: false
+    onContainsDragChanged: {
+      if (containsDrag === counted) return
+      counted = containsDrag
+      cell.dock.fileHovers += containsDrag ? 1 : -1
+      if (containsDrag) cell.dock.hoveredLabel = ready
+        ? (cell.isTrash ? "Move to trash" : "Open with " + cell.label) : cell.label
+      else cell.dock.hoveredLabel = ""
+      var c = cell.mapToItem(null, cell.width / 2, cell.height / 2)
+      cell.dock.hoveredCenter = cell.dock.vertical ? c.y : c.x
+    }
+    Component.onDestruction: if (counted) cell.dock.fileHovers -= 1
+    onEntered: function(drag) { drag.accepted = drag.hasUrls && cell.dock.acceptsFiles(cell.modelData, cell.entry) }
+    onDropped: function(drop) {
+      if (cell.dock.dropFiles(cell.modelData, cell.entry, drop.urls)) drop.accept(Qt.CopyAction)
+      else drop.accepted = false
+    }
+    Rectangle {
+      visible: fileDrop.ready
+      anchors.fill: parent
+      anchors.margins: -Style.space(3)
+      radius: Math.round(width * 0.24)
+      color: Util.alpha(Commons.Color.accent, 0.22)
+      border.width: 2
+      border.color: Commons.Color.accent
+    }
+  }
+
   TapHandler {
     enabled: !cell.isRule
     acceptedButtons: Qt.MiddleButton

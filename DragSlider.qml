@@ -3,12 +3,12 @@ import qs.Commons
 import qs.Commons as Commons
 import qs.Ui
 
-// Plugin-local slider for the dock's settings popup, based on qs.Ui's
+// Plugin-local slider for the dock's settings window, based on qs.Ui's
 // PanelSlider. Two deliberate departures from it:
 //
 //  • No mouse-wheel handler. The shared component wheels to adjust a value
 //    (used by the audio panels), but here the slider lives inside a
-//    scrollable settings popup, so wheeling to scroll the page must never
+//    scrollable settings window, so wheeling to scroll the page must never
 //    nudge the value under the cursor. Wheel events over this slider are not
 //    handled, so they bubble up to the ScrollView and scroll the page; the
 //    value only moves by click-and-drag.
@@ -42,7 +42,7 @@ Item {
   property int tickCount: 0
   property color tickColor: bar ? bar.background : Commons.Color.background
 
-  // The written value comes back through the settings popup, and only after a
+  // The written value comes back through the settings window, and only after a
   // configurator run has rewritten shell.json and the shell has re-read it.
   // Snapping `liveValue` to `value` on release would animate the knob all the
   // way back to the pre-drag number and then jump forward again a frame or two

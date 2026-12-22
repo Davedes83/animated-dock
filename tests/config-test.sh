@@ -160,6 +160,15 @@ cfg preset floating >/dev/null
 check "preset sets the look" '"pill" 0.75 "dots" true false' "$(field '[.cornerShape, .backgroundOpacity, .runningIndicator, .shadow, .glow] | map(tojson) | join(" ")')"
 check "preset keeps behaviour and items" 'false [{"desktop":"kitty"}]' "$(field '"\(.autohide) \(.items | tojson)"')"
 check "preset rejects an unknown name" 1 "$(cfg_rc preset shiny)"
+cfg preset glass >/dev/null
+check "glass starts dark" '"clear" "dark" 0.2' "$(field '[.glass, .glassTone, .backgroundOpacity] | map(tojson) | join(" ")')"
+cfg preset frosted light >/dev/null
+check "frosted takes a tone" '"frosted" "light" 0.5' "$(field '[.glass, .glassTone, .backgroundOpacity] | map(tojson) | join(" ")')"
+cfg preset liquid >/dev/null
+check "liquid keeps the tone in use" '"liquid" "light" 0.12 22' "$(field '[.glass, .glassTone, .backgroundOpacity, .cornerRadius] | map(tojson) | join(" ")')"
+check "preset rejects an unknown tone" 1 "$(cfg_rc preset glass pink)"
+cfg preset classic >/dev/null
+check "a plain preset leaves glass" 'null null null' "$(field '[.glass, .glassTone, .cornerRadius] | map(tojson) | join(" ")')"
 
 # ------------------------------------------------------------ saved styles
 echo
@@ -249,7 +258,7 @@ sandbox '{"plugins":[{"id":"animated.dock","edge":"top","iconSize":60}]}'
 cfg seed-defaults >/dev/null
 check "seed keeps a hand-tuned key" "top" "$(field '.edge')"
 check "seed keeps a hand-tuned number" 60 "$(field '.iconSize')"
-check "seed adds the style defaults" 0.75 "$(field '.backgroundOpacity')"
+check "seed adds the style defaults" 0.35 "$(field '.backgroundOpacity')"
 check "seed adds the starter items" 5 "$(field '.items | length')"
 cfg seed-defaults >/dev/null
 check "seed is idempotent" 5 "$(field '.items | length')"
@@ -405,6 +414,36 @@ check "…and leaves the pre-existing clone untouched" "$before" "$(cat "$(barfi
 check "…and explains it is not dock-owned" "yes" \
   "$(grep -q 'not an animated.dock clone' <<<"$(cfg ensure-bar 2>&1)" && echo yes)"
 
+# ------------------------------------------------- hover previews and icons
+echo
+echo "hover previews and theme icons"
+sandbox "$BASE"
+cfg set hoverPreviews false >/dev/null
+check "hoverPreviews can be turned off" "false" "$(cfg state | jq -c .hoverPreviews)"
+cfg set themedIcons true >/dev/null
+cfg style-save Themed >/dev/null
+check "a saved style keeps themedIcons but not hoverPreviews" '[true,null]' \
+  "$(cfg state | jq -c '.savedStyles.Themed | [.themedIcons, .hoverPreviews]')"
+
+# ------------------------------------------- taskbar follows the material
+echo
+echo "taskbar look"
+LOOK='.bar | [.background, .dockLook, .dockTone, .dockBackground]'
+SYNCED=$(jq '.bar.id = "me.bar" | .bar.background = "glassy"
+  | .plugins |= map(if .id == "animated.dock" then .matchBarOpacity = true else . end)' <<<"$BASE")
+sandbox "$SYNCED"
+cfg set glass '"frosted"' >/dev/null
+cfg set glassTone '"light"' >/dev/null
+check "a synced taskbar mirrors glass and tone" '["opaque","frosted","light","glassy"]' "$(jq -c "$LOOK" "$(cfgfile)")"
+cfg set glass null >/dev/null
+check "…and the plain card" '["opaque","card","light","glassy"]' "$(jq -c "$LOOK" "$(cfgfile)")"
+cfg matchbar-opacity false >/dev/null
+check "…and gets its own background back when sync ends" '["glassy",null,null,null]' "$(jq -c "$LOOK" "$(cfgfile)")"
+sandbox "$(jq '.plugins |= map(if .id == "animated.dock" then .matchBarOpacity = true else . end)' <<<"$BASE")"
+before=$(jq -c .bar "$(cfgfile)")
+cfg set iconSize 50 >/dev/null
+check "the stock bar is left alone" "$before" "$(jq -c .bar "$(cfgfile)")"
+
 # ------------------------------------------------------------- read-only
 echo
 echo "read-only commands"
@@ -426,13 +465,118 @@ help_lists_keys() {
   local out missing=0 k
   out=$("$CONFIG" --help)
   for k in animation autohide backgroundOpacity border cornerShape edge edgeGap \
-    fullWidth gaussianZoom glyphScale iconSize labels magnify monochrome \
-    runningIndicator showWhenEmpty spacing tiles tooltips zoom zoomRaise; do
+    fullWidth gaussianZoom glyphScale hoverPreviews iconSize labels magnify monochrome \
+    runningIndicator showWhenEmpty spacing themedIcons tiles tooltips zoom zoomRaise; do
     grep -qw -- "$k" <<<"$out" || missing=1
   done
   [[ $missing == 0 ]] && echo yes
 }
 check "--help lists every settable key" "yes" "$(help_lists_keys)"
+
+echo "folders"
+sandbox "$BASE"
+cfg set items '[]' >/dev/null
+jq '(.plugins[] | select(.id=="animated.dock")).items = [{"showApps":true},{"desktop":"a"},{"desktop":"b"},{"spacer":true},{"desktop":"c"}]' "$(cfgfile)" >"$SANDBOX/t" && cp "$SANDBOX/t" "$(cfgfile)"
+check "group: an app onto an app makes a folder" 0 "$(cfg_rc group 2 1)"
+check "group: both apps are inside, target first" '["a","b"]' "$(field '.items[1].items | map(.desktop)')"
+cfg group 3 1 >/dev/null
+check "group: an app onto a folder joins it" '["a","b","c"]' "$(field '.items[1].items | map(.desktop)')"
+before=$(whole)
+check "group: a divider is refused" 1 "$(cfg_rc group 2 1)"
+check "group: the menu icon is refused" 1 "$(cfg_rc group 1 0)"
+check "group: a refusal changes nothing" "$before" "$(whole)"
+cfg pin b >/dev/null
+check "pin: an app inside a folder is already pinned" "$before" "$(whole)"
+cfg folder-take 1 0 >/dev/null
+check "folder-take: the app lands after the folder" '["b","c"]/a' "$(field '(.items[1].items | map(.desktop) | tojson) + "/" + .items[2].desktop')"
+cfg folder-take 1 0 >/dev/null
+check "folder-take: a folder of one becomes the app" '["c","b","a"]' "$(field '[.items[1:4][].desktop]')"
+cfg group 1 2 >/dev/null
+cfg ungroup 1 >/dev/null
+check "ungroup: the apps go back on the dock" '["b","c","a"]' "$(field '[.items[1:4][].desktop]')"
+
+echo "undo"
+sandbox "$BASE"
+snap=$(entry)
+before=$(whole)
+cfg preset liquid >/dev/null
+cfg restore "$snap" >/dev/null
+check "restore: undoes a preset exactly" "$before" "$(whole)"
+cfg reset >/dev/null
+cfg restore "$snap" >/dev/null
+check "restore: undoes a reset exactly" "$before" "$(whole)"
+check "restore: refuses what is not an object" 1 "$(cfg_rc restore '[1]')"
+
+echo "preset pictures"
+# The picker draws each preset from a table in Dock.qml; every key it lists
+# must be what the configurator really writes.
+for name in minimal classic floating glass frosted liquid; do
+  sandbox "$BASE"
+  cfg preset "$name" >/dev/null
+  drawn=$(sed -n "s/.*key: \"$name\", label: [^,]*, look: \({.*}\) },\{0,1\}\$/\1/p" "$REPO/Dock.qml" |
+    sed 's/\([{,] *\)\([A-Za-z]*\):/\1"\2":/g')
+  check "preset $name is drawn as it is applied" "true" \
+    "$(jq -n --argjson d "${drawn:-null}" --argjson e "$(entry)" '($d | type) == "object" and all($d | to_entries[]; $e[.key] == .value)')"
+done
+
+echo "first install"
+sandbox "$BASE"
+jq '(.plugins[] | select(.id == "animated.dock")) = {id: "animated.dock"}' "$(cfgfile)" >"$SANDBOX/t" && cp "$SANDBOX/t" "$(cfgfile)"
+cfg seed-defaults >/dev/null
+fresh=$(entry)
+cfg preset minimal >/dev/null
+check "first install starts on the Minimal preset" "$(jq -cS . <<<"$fresh")" "$(entry | jq -cS .)"
+check "first install asks for the welcome" "false" "$(jq .welcomed <<<"$fresh")"
+
+echo "share codes"
+sandbox "$BASE"
+cfg preset frosted light >/dev/null
+look=$(field 'del(.items, .savedStyles)')
+code=$(cfg style-export)
+cfg preset classic >/dev/null
+cfg style-import "$code" >/dev/null
+check "share: a code brings the look back" "$look" "$(field 'del(.items, .savedStyles)')"
+cfg style-import "$code" >/dev/null
+check "share: importing twice keeps both" '["Shared look","Shared look 2"]' "$(field '.savedStyles | keys')"
+before=$(whole)
+check "share: nonsense is refused" 1 "$(cfg_rc style-import 'ADOCK1.abcd')"
+check "share: nonsense changes nothing" "$before" "$(whole)"
+bad=$(printf '%s' '{"n":"$(id)","s":{"iconSize":9999,"items":[],"edge":"top","glass":"a b;c","zoom":0.3,"spacing":{"x":1}}}' | gzip -9n | base64 -w0 | tr '+/' '-_' | tr -d '=')
+cfg style-import "ADOCK1.$bad" >/dev/null
+check "share: only known keys with sane values survive" '{"zoom":0.3}' "$(field '.savedStyles["Shared look 3"]')"
+
+echo "profiles"
+sandbox "$BASE"
+cfg matchbar-opacity false >/dev/null
+main=$(field 'del(.profiles, .profile)')
+cfg profile-save Work >/dev/null
+check "profile: starts as a copy and is switched to" 'true/Work' "$(field '((.profiles.Work.items == .items) | tostring) + "/" + .profile')"
+cfg --profile Work unpin 0 >/dev/null
+cfg --profile Work set iconSize 60 >/dev/null
+cfg --profile Work preset liquid >/dev/null
+check "profile: edits stay in the profile" "$main" "$(field 'del(.profiles, .profile)')"
+check "profile: and land there" '60/liquid' "$(field '(.profiles.Work.look.iconSize | tostring) + "/" + .profiles.Work.look.glass')"
+check "profile: one item fewer than the main dock" "1" "$(field '(.items | length) - (.profiles.Work.items | length)')"
+cfg --profile Work set autohide false >/dev/null
+check "profile: behaviour is shared" "false/null" "$(field '(.autohide | tostring) + "/" + (.profiles.Work.look.autohide | tostring)')"
+cfg profile-rule Work monitors '["DP-1"]' >/dev/null
+check "profile: rule recorded" '["DP-1"]' "$(field '.profiles.Work.monitors')"
+check "profile: unknown profile is refused" 1 "$(cfg_rc --profile Nope unpin 0)"
+cfg profile-delete Work >/dev/null
+check "profile: deleting tidies up" 'null/null' "$(field '(.profiles | tostring) + "/" + (.profile | tostring)')"
+
+echo "shortcut"
+sandbox "$BASE"
+cfg set shortcut '{"keys":"SUPER + ALT + code:61","code":61,"label":"/"}' >/dev/null
+check "shortcut: a combination is stored" 'SUPER + ALT + code:61' "$(field '.shortcut.keys')"
+check "shortcut: anything but plain keys is refused" 1 "$(cfg_rc set shortcut '{"keys":"A\") os.exit() --"}')"
+check "shortcut: a line break is refused" 1 "$(cfg_rc set shortcut '{"keys":"SUPER + A\n"}')"
+check "shortcut: a bare string is refused" 1 "$(cfg_rc set shortcut '"SUPER + A"')"
+check "shortcut: a refusal changes nothing" 'SUPER + ALT + code:61' "$(field '.shortcut.keys')"
+cfg reset >/dev/null
+check "shortcut: reset keeps it" 'SUPER + ALT + code:61' "$(field '.shortcut.keys')"
+cfg set shortcut null >/dev/null
+check "shortcut: null removes it" null "$(field '.shortcut')"
 
 # -------------------------------------------------------------------- done
 echo

@@ -2,59 +2,167 @@ import QtQuick
 import QtQuick.Controls
 import Quickshell
 import Quickshell.Hyprland
+import Quickshell.Wayland
 import qs.Commons
 import qs.Commons as Commons
-import qs.Ui
 
-// Settings popup for the dock, opened from the Omarchy Menu icon's
-// right-click "Settings" row. Anchored exactly like the context menu and
-// held open the same way: a HyprlandFocusGrab routes input to the window
-// and the dock, so clicking anywhere else clears the grab and the popup
-// closes. Controls are grouped under five uppercase section headers —
-// Appearance, Glow, Behaviour, Taskbar sync, Support — each toggle sitting
-// with its dependent control. The appearance section pairs the icon-size and
-// magnification sliders, whose maxima are what the dock reserves window room
-// for while this popup is open, with the Gaussian-zoom curve toggle. Every
-// control writes through the bundled
-// configurator (the `set` subcommand or the atomic `opacity` /
-// `corner-shape` / `glow`-family pushes that mirror the taskbar in the same
-// write), and the shell hot-reloads shell.json on save, so changes land live.
-PopupWindow {
+// The dock's settings window, opened from the Menu icon's right-click
+// "Settings" row: a sidebar of categories, and one page of grouped rows for
+// the category picked.
+//
+// It is a surface of its own in the middle of the monitor, not a popup of the
+// dock, so a setting that resizes or moves the dock can't disturb it and the
+// dock stays in view while it changes. A HyprlandFocusGrab routes input to
+// this window and the dock; a click anywhere else, or Escape, closes it.
+// Every control writes through the bundled configurator, and the shell
+// hot-reloads shell.json on save, so changes land live.
+PanelWindow {
   id: settings
 
   required property var dock
 
   property var anchorCell: null
   property bool open: false
-  // Screen position captured on open, so edits that resize the dock card
-  // (icon size, shape) can't re-anchor the popup and make it jump under the
-  // mouse. The dock window has no QML x/y, so its on-screen origin is derived
-  // from edge/align/fullWidth and monitor geometry (windowScreenRect), and
-  // the open-time anchor rect is stored in local terms too. onAnchoring
-  // re-derives the local rect from the current window origin so the popup
-  // stays glued to the screen point it opened on. Stale writes are skipped —
-  // re-committing a popup position every animation frame is what flickers its
-  // border.
-  property bool locked: false
-  property real lockRX: 0
-  property real lockRY: 0
-  property real lockScreenX: 0
-  property real lockScreenY: 0
-  // Border radius captured on open: matching the dock's current shape without
-  // chasing cardRadius live (which changes with icon size in pill mode).
-  property int lockRadius: Style.cornerRadius
+  property string screenName: ""
+
+  readonly property var pages: [
+    { key: "style", label: "Style", hint: "Presets, glass and your own looks", glyph: "󰏘" },
+    { key: "background", label: "Background", hint: "Opacity, corners, border, glow and shadow", glyph: "󱓼" },
+    { key: "icons", label: "Icons", hint: "Size, colour, magnification and animation", glyph: "󰀻" },
+    { key: "position", label: "Position", hint: "Where the dock sits and how far it floats", glyph: "󱂩" },
+    { key: "hiding", label: "Hiding", hint: "When the dock slides away and comes back", glyph: "󰛑" },
+    { key: "apps", label: "Apps & windows", hint: "Previews, running apps and the menu icon", glyph: "󰖲" },
+    { key: "indicators", label: "Indicators", hint: "Running marks, badges and name labels", glyph: "󰂚" },
+    { key: "keyboard", label: "Keyboard", hint: "Use the dock without the mouse", glyph: "󰌌" },
+    { key: "profiles", label: "Profiles", hint: "Different apps and looks by monitor or workspace", glyph: "󰍹" },
+    { key: "taskbar", label: "Taskbar", hint: "Keep the Omarchy bar in step with the dock", glyph: "󰌹" },
+    { key: "about", label: "About", hint: "Version, support and reset", glyph: "󰋽" }
+  ]
+  // Kept between opens, so coming back to tune one thing lands on its page.
+  property string page: "style"
+  readonly property int pageIndex: {
+    for (var i = 0; i < pages.length; i++) if (pages[i].key === page) return i
+    return 0
+  }
+  onPageChanged: scroll.contentItem.contentY = 0
+
+  // ---- Advanced: off, each page keeps to what most people change. The choice
+  // is remembered.
+  property var advancedChoice: null
+  readonly property bool advanced: advancedChoice !== null ? advancedChoice : settings.dock.flag("settingsAdvanced", false)
+  function setAdvanced(on) {
+    settings.advancedChoice = on
+    settings.dock.applySetting("settingsAdvanced", String(on))
+  }
+
+  // ---- Search: every section and row on every page, by name and description.
+  property string query: ""
+  readonly property var results: {
+    var words = settings.query.trim().toLowerCase().split(/\s+/).filter(function(w) { return w !== "" })
+    if (words.length === 0) return []
+    var out = []
+    function rank(label, text) {
+      var hay = (label + " " + text).toLowerCase()
+      if (!words.every(function(w) { return hay.indexOf(w) >= 0 })) return -1
+      return label.toLowerCase().indexOf(words[0]) === 0 ? 0 : label.toLowerCase().indexOf(words[0]) > 0 ? 1 : 2
+    }
+    for (var i = 0; i < body.children.length; i++) {
+      var section = body.children[i]
+      if (!section.rowItems || !section.page) continue
+      var place = settings.pages.filter(function(p) { return p.key === section.page })[0].label
+      var r = rank(section.title, "")
+      if (r >= 0) out.push({ rank: r, label: section.title, description: "", place: place, section: section })
+      for (var j = 0; j < section.rowItems.length; j++) {
+        var row = section.rowItems[j]
+        if (!row || !row.label || row.label === section.title) continue
+        r = rank(row.label, String(row.description || "") + " " + section.title)
+        if (r >= 0) out.push({ rank: r, label: row.label, description: String(row.description || ""), place: place, section: section })
+      }
+    }
+    out.sort(function(a, b) { return a.rank - b.rank })
+    return out.slice(0, 12)
+  }
+  function openResult(result) {
+    settings.query = ""
+    panel.forceActiveFocus()
+    // It may be one of the advanced ones; show them for this visit.
+    settings.advancedChoice = true
+    settings.page = result.section.page
+    Qt.callLater(function() {
+      scroll.contentItem.contentY = Math.max(0, Math.min(result.section.y - settings.pad, scroll.contentHeight - scroll.height))
+      result.section.flash()
+    })
+  }
+
+  function showPage(key) {
+    for (var i = 0; i < pages.length; i++)
+      if (pages[i].key === key) { settings.page = key; return true }
+    return false
+  }
+
+  readonly property bool recording: shortcutRow.recording
+  readonly property string recordNote: shortcutRow.note
+  function recordShortcut() { shortcutRow.start() }
 
   function openFor(cell) {
     settings.anchorCell = cell
-    settings.lockAtAnchor()
-    if (settings.open) {
-      settings.anchor.updateAnchor()
-      return
-    }
-    // Every open starts at the top, not wherever the last one was left.
+    if (settings.open) return
+    var window = cell ? cell.QsWindow.window : null
+    settings.screenName = window && window.screen ? String(window.screen.name || "") : ""
+    settings.fitToMonitor()
     scroll.contentItem.contentY = 0
     settings.open = true
     settings.dock.holdForPopup()
+    Qt.callLater(function() { panel.forceActiveFocus() })
+  }
+
+  function close() {
+    if (!settings.open) return
+    settings.open = false
+    settings.query = ""
+    settings.advancedChoice = null
+    settings.barSyncPrompt = false
+    settings.barSyncPending = null
+    settings.dock.popupReleased()
+  }
+
+  // ---- Writing settings --------------------------------------------------
+
+  // A configurator subcommand taking one value.
+  function run(cmd, value) {
+    Util.execDetached(settings.dock.configCmd + " " + cmd + " " + Util.shellQuote(String(value)))
+  }
+
+  // A named option; picking the default removes the key from the config.
+  function setChoice(key, value, fallback) {
+    settings.dock.applySetting(key, value === fallback ? "null" : JSON.stringify(value))
+  }
+
+  function oneOf(value, allowed, fallback) {
+    var v = String(value || "")
+    return allowed.indexOf(v) >= 0 ? v : fallback
+  }
+
+  readonly property var monitorOptions: {
+    var opts = [{ value: "all", label: "All" }, { value: "focused", label: "Focused" }]
+    var sc = Quickshell.screens || []
+    for (var i = 0; i < sc.length && opts.length < 5; i++)
+      opts.push({ value: "=" + String(sc[i].name || ""), label: String(sc[i].name || "") })
+    return opts
+  }
+  // The dock's gap in unscaled px: what is set, or what the theme gives it.
+  readonly property int floatGap: settings.dock.config.edgeGap !== undefined
+    ? settings.dock.num0("edgeGap", 0)
+    : Math.round(settings.dock.edgeGap / Math.max(0.1, Style.space(100) / 100))
+  readonly property string monitorValue: {
+    var m = settings.dock.monitorsSetting
+    if (Array.isArray(m)) return m.length === 1 ? "=" + String(m[0]) : ""
+    return String(m || "") === "focused" ? "focused" : "all"
+  }
+  function setMonitor(v) {
+    if (v === "all") settings.dock.applySetting("monitors", "null")
+    else if (v === "focused") settings.dock.applySetting("monitors", JSON.stringify("focused"))
+    else settings.dock.applySetting("monitors", JSON.stringify([v.slice(1)]))
   }
 
   // ---- Taskbar-sync consent prompt --------------------------------------
@@ -73,7 +181,14 @@ PopupWindow {
       settings.barSyncPrompt = true
       return
     }
-    Util.execDetached(settings.dock.configCmd + " " + cmd + " " + value)
+    settings.runBarSync(cmd, value)
+  }
+
+  // The configurator refuses a taskbar it can't safely patch (the user's own
+  // custom bar, an unsupported version). Say why, rather than nothing.
+  function runBarSync(cmd, value) {
+    Util.execDetached('out=$(' + settings.dock.configCmd + " " + cmd + " " + value + ' 2>&1 >/dev/null)'
+      + ' || omarchy-notification-send "Taskbar sync is not available" "${out#error: }"')
   }
 
   function confirmBarSync() {
@@ -81,7 +196,7 @@ PopupWindow {
     settings.barSyncPrompt = false
     settings.barSyncPending = null
     if (!p) return
-    Util.execDetached(settings.dock.configCmd + " " + p.cmd + " " + p.value)
+    settings.runBarSync(p.cmd, p.value)
   }
 
   function cancelBarSync() {
@@ -91,65 +206,39 @@ PopupWindow {
     if (p && p.toggle) p.toggle.reset()
   }
 
-  function anchorWindowScreenName() {
-    var target = settings.anchorCell
-    var window = target ? target.QsWindow.window : null
-    if (window && window.screen) return String(window.screen.name || "")
-    return ""
+  // ---- Window -----------------------------------------------------------
+
+  readonly property var targetScreen: {
+    var screens = Quickshell.screens || []
+    for (var i = 0; i < screens.length; i++)
+      if (String(screens[i].name || "") === settings.screenName) return screens[i]
+    return screens.length > 0 ? screens[0] : null
   }
 
-  function lockAtAnchor() {
-    var target = settings.anchorCell
-    var window = target ? target.QsWindow.window : null
-    if (!window) return
-    var p = settings.dock.popupAnchorPoint(target, window, settings.implicitWidth, settings.implicitHeight, true)
-    settings.lockRX = p.x
-    settings.lockRY = p.y
-    var wsr = settings.dock.windowScreenRect(settings.anchorWindowScreenName())
-    if (wsr) {
-      settings.lockScreenX = wsr.x + p.x
-      settings.lockScreenY = wsr.y + p.y
-    } else {
-      settings.lockScreenX = p.x
-      settings.lockScreenY = p.y
-    }
-    settings.lockRadius = Math.min(settings.dock.cardRadius, Style.cornerRadius)
-    settings.locked = true
+  // Sized once per open, clear of the dock at its largest icon size on either
+  // side, so nothing dragged in here ever resizes the window.
+  property int fitWidth: Style.space(780)
+  property int fitHeight: Style.space(640)
+  function fitToMonitor() {
+    var m = settings.targetScreen
+    if (!m) return
+    var room = (settings.dock.maxCardThickness() + settings.dock.edgeGap + Style.spacing.lg) * 2
+    var w = m.width - (settings.dock.vertical ? room : Style.space(40))
+    var h = m.height - (settings.dock.vertical ? Style.space(80) : room)
+    settings.fitWidth = Math.min(Style.space(780), Math.max(w, Math.min(Style.space(560), m.width)))
+    settings.fitHeight = Math.min(Style.space(640), Math.max(h, Math.min(Style.space(400), m.height)))
   }
 
-  function close() {
-    if (!settings.open) return
-    settings.open = false
-    settings.dock.popupReleased()
-  }
-
+  screen: targetScreen
   visible: open
   color: "transparent"
-
-  readonly property int pad: Style.spacing.md
-  readonly property int contentWidth: Style.space(340)
-  // Width of a row inside a section card (SettingsSection's inset each side).
-  readonly property int rowWidth: contentWidth - Style.spacing.md * 2
-  // The pinned title bar: title, subtitle and close, then a hairline.
-  readonly property int headerHeight: Math.round(Math.max(Style.font.body * 1.4 + Style.font.caption * 1.4, Style.spacing.controlHeight)) + Style.spacing.md
-  readonly property var settingsBorder: Border.surfaceSpec("popups", "border", Commons.Color.popups.border, Math.max(1, Style.space(2)))
-
-  // The body scrolls inside a fixed cap, so adding rows later never makes
-  // the popup walk up off the screen. When the column fits the cap the box
-  // hugs it (no scrollbar); above it, the box stays put and the column
-  // scrolls. The cap tracks the monitor so a small screen still fits.
-  readonly property int bodyHeight: Math.min(column.implicitHeight, maxBodyHeight - headerHeight)
-  readonly property int maxBodyHeight: {
-    var m = settings.dock.monitorRect(settings.anchorWindowScreenName())
-    if (m) return Math.max(Style.space(280), Math.min(Style.space(620), Math.round(m.height) - Style.space(80)))
-    return Style.space(620)
-  }
-
-  // A fixed figure (no content-measured term), so a live value label
-  // ("42 px") can never reflow the box. Implicit only: setting a window's
-  // width directly is deprecated in Quickshell 0.3.
-  implicitWidth: contentWidth + pad * 2 + Border.left(settingsBorder) + Border.right(settingsBorder)
-  implicitHeight: Math.round(settings.bodyHeight + settings.headerHeight + pad * 2 + Border.top(settingsBorder) + Border.bottom(settingsBorder))
+  implicitWidth: fitWidth + panel.room * 2
+  implicitHeight: fitHeight + panel.room * 2
+  mask: Region { item: panel.card }
+  exclusionMode: ExclusionMode.Ignore
+  WlrLayershell.namespace: "omarchy-animated-dock-settings"
+  WlrLayershell.layer: WlrLayer.Overlay
+  WlrLayershell.keyboardFocus: open ? WlrKeyboardFocus.OnDemand : WlrKeyboardFocus.None
 
   HyprlandFocusGrab {
     active: settings.open
@@ -162,1232 +251,1344 @@ PopupWindow {
     onCleared: settings.close()
   }
 
-  anchor {
-    adjustment: PopupAdjustment.Slide
-    edges: Edges.Top | Edges.Left
-    gravity: settings.dock.popupGravity
-    window: settings.anchorCell ? settings.anchorCell.QsWindow.window : null
+  readonly property int pad: Style.space(20)
+  readonly property int sidebarWidth: Style.space(190)
+  readonly property int rowWidth: body.width - Style.space(16) * 2
+  readonly property color hairline: Util.alpha(Commons.Color.popups.text, 0.1)
 
-    onAnchoring: {
-      if (!settings.locked) return
-      var wsr = settings.dock.windowScreenRect(settings.anchorWindowScreenName())
-      if (!wsr) return
-      var nx = settings.lockScreenX - wsr.x
-      var ny = settings.lockScreenY - wsr.y
-      if (nx === anchor.rect.x && ny === anchor.rect.y) return
-      anchor.rect.x = nx
-      anchor.rect.y = ny
-      anchor.rect.width = 1
-      anchor.rect.height = 1
+  PopupPanel {
+    id: panel
+    shown: settings.open
+    bounce: settings.dock.motionBounce
+    pace: settings.dock.motionPace
+    focus: true
+
+    // Handled here, above every control, so they work wherever Tab has gone.
+    // Start typing anywhere to search.
+    Keys.onPressed: function(event) {
+      if (event.text.length !== 1 || !/[a-z0-9]/i.test(event.text) || (event.modifiers & ~Qt.ShiftModifier)) return
+      settings.query += event.text
+      search.forceActiveFocus()
+      event.accepted = true
     }
-  }
+    Keys.onEscapePressed: {
+      if (settings.query !== "") settings.query = ""
+      else if (settings.barSyncPrompt) settings.cancelBarSync()
+      else settings.close()
+    }
+    Keys.onUpPressed: if (settings.pageIndex > 0) settings.page = settings.pages[settings.pageIndex - 1].key
+    Keys.onDownPressed: if (settings.pageIndex < settings.pages.length - 1) settings.page = settings.pages[settings.pageIndex + 1].key
 
-  BorderSurface {
-    id: card
-    anchors.fill: parent
-    radius: settings.lockRadius
-    color: Util.alpha(Commons.Color.popups.background, 1.0)
-    borderSpec: settings.settingsBorder
+    // Sidebar
+    Item {
+      id: sidebar
+      x: 0
+      y: 0
+      width: settings.sidebarWidth
+      height: panel.card.height
 
-    // Pinned title bar: stays put while the body scrolls under it.
+      Text {
+        id: heading
+        x: settings.pad
+        y: settings.pad
+        width: parent.width - settings.pad * 2
+        text: "Dock Settings"
+        color: Commons.Color.popups.text
+        font.family: Style.font.resolvedFamily
+        font.pixelSize: Style.font.body
+        font.bold: true
+        elide: Text.ElideRight
+      }
+
+      Rectangle {
+        id: searchBox
+        x: Style.spacing.md
+        y: heading.y + heading.height + Style.spacing.lg
+        width: parent.width - Style.spacing.md * 2
+        height: Math.round(Style.font.bodySmall * 1.35 + Style.space(14))
+        radius: panel.innerRadius(Style.space(6))
+        color: Util.alpha(Commons.Color.popups.text, 0.06)
+        border.width: 1
+        border.color: search.activeFocus ? Commons.Color.accent : Util.alpha(Commons.Color.popups.text, 0.1)
+        Text {
+          id: searchGlyph
+          x: Style.spacing.md
+          width: Style.space(22)
+          anchors.verticalCenter: parent.verticalCenter
+          text: "󰍉"
+          color: Util.alpha(Commons.Color.popups.text, 0.55)
+          font.family: Style.font.resolvedFamily
+          font.pixelSize: Style.font.bodySmall
+        }
+        TextInput {
+          id: search
+          anchors.left: searchGlyph.right
+          anchors.leftMargin: Style.spacing.sm
+          anchors.right: parent.right
+          anchors.rightMargin: Style.spacing.sm
+          anchors.verticalCenter: parent.verticalCenter
+          clip: true
+          color: Commons.Color.popups.text
+          selectionColor: Util.alpha(Commons.Color.accent, 0.4)
+          font.family: Style.font.resolvedFamily
+          font.pixelSize: Style.font.bodySmall
+          maximumLength: 40
+          text: settings.query
+          onTextEdited: settings.query = text
+          Connections {
+            target: settings
+            function onQueryChanged() { if (search.text !== settings.query) search.text = settings.query }
+          }
+          Keys.onReturnPressed: if (settings.results.length > 0) settings.openResult(settings.results[0])
+          Keys.onEscapePressed: { settings.query = ""; panel.forceActiveFocus() }
+          Text {
+            visible: search.text === ""
+            text: "Search"
+            color: Util.alpha(Commons.Color.popups.text, 0.45)
+            font: search.font
+          }
+        }
+        TapHandler { onTapped: search.forceActiveFocus() }
+      }
+
+      Flickable {
+        x: Style.spacing.md
+        y: searchBox.y + searchBox.height + Style.spacing.lg
+        width: parent.width - Style.spacing.md * 2
+        height: parent.height - y - Style.spacing.md
+        contentHeight: nav.implicitHeight
+        clip: true
+        interactive: contentHeight > height
+        boundsBehavior: Flickable.StopAtBounds
+
+        Column {
+          id: nav
+          width: parent.width
+          spacing: Style.spacing.xs
+
+          Repeater {
+            model: settings.pages
+
+            delegate: Rectangle {
+              id: tab
+              required property var modelData
+              readonly property bool current: settings.page === modelData.key && settings.query === ""
+              width: nav.width
+              height: Math.round(Style.font.bodySmall + Style.spacing.md * 2 + Style.spacing.xs)
+              radius: panel.innerRadius(Style.space(6))
+              color: current ? Util.alpha(Commons.Color.accent, 0.18)
+                : tabHover.hovered ? Util.alpha(Commons.Color.popups.text, 0.07) : "transparent"
+
+              Text {
+                id: tabGlyph
+                x: Style.spacing.md
+                width: Style.space(22)
+                anchors.verticalCenter: parent.verticalCenter
+                text: tab.modelData.glyph
+                color: tab.current ? Commons.Color.accent : Util.alpha(Commons.Color.popups.text, 0.65)
+                font.family: Style.font.resolvedFamily
+                font.pixelSize: Style.font.body
+              }
+
+              Text {
+                anchors.left: tabGlyph.right
+                anchors.leftMargin: Style.spacing.sm
+                anchors.right: parent.right
+                anchors.rightMargin: Style.spacing.sm
+                anchors.verticalCenter: parent.verticalCenter
+                text: tab.modelData.label
+                color: Util.alpha(Commons.Color.popups.text, tab.current ? 1 : 0.8)
+                font.family: Style.font.resolvedFamily
+                font.pixelSize: Style.font.bodySmall
+                font.weight: tab.current ? Font.DemiBold : Font.Normal
+                elide: Text.ElideRight
+              }
+
+              HoverHandler { id: tabHover; cursorShape: Qt.PointingHandCursor }
+              TapHandler { onTapped: { settings.query = ""; settings.page = tab.modelData.key; panel.forceActiveFocus() } }
+            }
+          }
+        }
+      }
+
+      Rectangle {
+        anchors.right: parent.right
+        width: 1
+        height: parent.height
+        color: settings.hairline
+      }
+    }
+
+    // Page title
     Item {
       id: header
-      x: Border.left(settings.settingsBorder) + settings.pad
-      y: Border.top(settings.settingsBorder) + settings.pad
-      width: settings.contentWidth
-      height: settings.headerHeight - Style.spacing.md
+      x: sidebar.x + sidebar.width + settings.pad
+      y: settings.pad
+      width: panel.card.width - x - settings.pad
+      height: Math.max(titles.implicitHeight, closeButton.height)
 
       Column {
+        id: titles
         anchors.left: parent.left
         anchors.right: closeButton.left
         anchors.rightMargin: Style.spacing.md
         anchors.verticalCenter: parent.verticalCenter
-        spacing: 0
+        spacing: Math.max(1, Style.space(2))
 
         Text {
           width: parent.width
-          text: "Dock Settings"
+          text: settings.query !== "" ? "Search" : settings.pages[settings.pageIndex].label
           color: Commons.Color.popups.text
           font.family: Style.font.resolvedFamily
-          font.pixelSize: Style.font.body
+          font.pixelSize: Style.font.heading
           font.bold: true
           elide: Text.ElideRight
         }
 
         Text {
           width: parent.width
-          text: "Animated Dock " + settings.dock.version
-          color: Util.alpha(Commons.Color.popups.text, 0.5)
+          text: settings.query === "" ? settings.pages[settings.pageIndex].hint
+            : settings.results.length === 0 ? "Nothing matches “" + settings.query + "”" : "Results for “" + settings.query + "”"
+          color: Util.alpha(Commons.Color.popups.text, 0.6)
           font.family: Style.font.resolvedFamily
-          font.pixelSize: Style.font.caption
+          font.pixelSize: Style.font.bodySmall
           elide: Text.ElideRight
         }
       }
 
-      Button {
+      DockButton {
         id: closeButton
         anchors.right: parent.right
         anchors.verticalCenter: parent.verticalCenter
         iconText: "✕"
-        fontSize: Style.font.body
-        horizontalPadding: Style.spacing.controlPaddingX
-        verticalPadding: Style.spacing.controlPaddingY
-        foreground: Commons.Color.popups.text
-        accent: Commons.Color.accent
         onClicked: settings.close()
       }
     }
 
     Rectangle {
-      x: Border.left(settings.settingsBorder)
-      y: header.y + header.height + Math.round(Style.spacing.md / 2)
-      width: card.width - Border.left(settings.settingsBorder) - Border.right(settings.settingsBorder)
+      x: sidebar.x + sidebar.width
+      y: header.y + header.height + settings.pad - 1
+      width: panel.card.width - x
       height: 1
-      color: Util.alpha(Commons.Color.popups.text, 0.1)
+      color: settings.hairline
+    }
+
+    ListView {
+      id: resultList
+      visible: settings.query !== ""
+      x: header.x
+      y: header.y + header.height + settings.pad * 2
+      width: header.width
+      height: panel.card.height - y - settings.pad
+      clip: true
+      spacing: Style.spacing.xs
+      model: visible ? settings.results : []
+      delegate: Rectangle {
+        id: result
+        required property var modelData
+        width: resultList.width
+        height: resultText.implicitHeight + Style.space(18)
+        radius: Style.cornerRadius > 0 ? Style.space(8) : 0
+        color: Util.alpha(Commons.Color.popups.text, resultHover.hovered ? 0.09 : 0.035)
+        Column {
+          id: resultText
+          x: Style.space(14)
+          anchors.verticalCenter: parent.verticalCenter
+          width: parent.width - x * 2 - place.width - Style.spacing.lg
+          spacing: Math.max(1, Style.space(2))
+          Text {
+            width: parent.width
+            text: result.modelData.label
+            elide: Text.ElideRight
+            color: Commons.Color.popups.text
+            font.family: Style.font.resolvedFamily
+            font.pixelSize: Style.font.bodySmall
+            font.weight: Font.DemiBold
+          }
+          Text {
+            visible: text !== ""
+            width: parent.width
+            text: result.modelData.description
+            elide: Text.ElideRight
+            color: Util.alpha(Commons.Color.popups.text, 0.6)
+            font.family: Style.font.resolvedFamily
+            font.pixelSize: Style.font.caption
+          }
+        }
+        Text {
+          id: place
+          anchors.right: parent.right
+          anchors.rightMargin: Style.space(14)
+          anchors.verticalCenter: parent.verticalCenter
+          text: result.modelData.place
+          color: Commons.Color.accent
+          font.family: Style.font.resolvedFamily
+          font.pixelSize: Style.font.caption
+        }
+        HoverHandler { id: resultHover; cursorShape: Qt.PointingHandCursor }
+        TapHandler { onTapped: settings.openResult(result.modelData) }
+      }
     }
 
     ScrollView {
       id: scroll
-      x: Border.left(settings.settingsBorder) + settings.pad
-      y: Border.top(settings.settingsBorder) + settings.pad + settings.headerHeight
-      width: settings.contentWidth
-      height: settings.bodyHeight
+      visible: settings.query === ""
+      x: header.x
+      y: header.y + header.height + settings.pad
+      width: header.width + settings.pad
+      height: panel.card.height - y
       clip: true
       contentWidth: availableWidth
+      contentHeight: body.implicitHeight
       ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
-      ScrollBar.vertical.policy: column.implicitHeight > scroll.height ? ScrollBar.AsNeeded : ScrollBar.AlwaysOff
+      ScrollBar.vertical.policy: contentHeight > height ? ScrollBar.AsNeeded : ScrollBar.AlwaysOff
 
       Column {
-        id: column
-        width: scroll.availableWidth
-        spacing: Style.spacing.xl
+        id: body
+        // The right margin is the scroll bar's room.
+        width: header.width
+        topPadding: settings.pad
+        bottomPadding: settings.pad
+        spacing: Style.space(22)
 
-      SettingsSection {
-        width: settings.contentWidth
-        title: "Appearance"
+        SettingsSection {
+          width: parent.width
+          page: "style"
+          visible: settings.page === "style"
+          title: "Presets"
 
-          Column {
-            width: settings.rowWidth
-            spacing: Style.spacing.sm
-
-            Text {
-              width: settings.rowWidth
-              text: "Presets"
-              color: Commons.Color.popups.text
-              font.family: Style.font.resolvedFamily
-              font.pixelSize: Style.font.bodySmall
-            }
-
-            ButtonGroup {
-              options: [{ value: "minimal", label: "Minimal" }, { value: "glass", label: "Glass" }, { value: "classic", label: "Classic" }, { value: "floating", label: "Float" }]
-              value: ""
-              foreground: Commons.Color.popups.text
-              background: Commons.Color.popups.background
-              accent: Commons.Color.accent
-              onChanged: function(v) {
-                Util.execDetached(settings.dock.configCmd + " preset " + Util.shellQuote(String(v)))
+          Grid {
+            columns: 3
+            columnSpacing: Style.spacing.lg
+            rowSpacing: Style.spacing.lg
+            Repeater {
+              model: settings.dock.presetLooks
+              StyleCard {
+                required property var modelData
+                width: Math.floor((settings.rowWidth - Style.spacing.lg * 2) / 3)
+                name: modelData.label
+                look: modelData.look
+                selected: settings.dock.activePreset === modelData.key
+                onClicked: settings.dock.applyPreset(modelData.key)
               }
             }
           }
+          SettingChoice {
+            visible: settings.dock.glass !== ""
+            label: "Glass tone"
+            options: [{ value: "light", label: "Light" }, { value: "dark", label: "Dark" }]
+            value: settings.dock.glassLight ? "light" : "dark"
+            onChanged: function(v) { settings.dock.applySetting("glassTone", JSON.stringify(v)) }
+          }
 
-          // The user's own looks: one button each (the one the dock matches now
+          SettingSlider {
+            visible: settings.dock.glass !== ""
+            label: "Glass opacity"
+            dock: settings.dock
+            liveKey: "backgroundOpacity"
+            liveScale: 0.01
+            description: "How strongly the glass is tinted."
+            value: Math.round(settings.dock.fraction("backgroundOpacity", 1.0) * 100)
+            onReleased: function(v) { settings.run("opacity", v / 100) }
+          }
+        }
 
-          // is highlighted), then Save current… and Delete….
+        SettingsSection {
+          width: parent.width
+          page: "style"
+          visible: settings.page === "style"
+          title: "Your styles"
 
-          Column {
-            width: settings.rowWidth
-            spacing: Style.spacing.sm
-
-            Text {
-              width: settings.rowWidth
-              text: "Your styles"
-              color: Commons.Color.popups.text
-              font.family: Style.font.resolvedFamily
-              font.pixelSize: Style.font.bodySmall
-            }
-
-            Text {
-              width: settings.rowWidth
-              visible: settings.dock.savedStyleNames.length === 0
-              text: "Save the current look to switch back to it any time."
-              wrapMode: Text.WordWrap
-              color: Util.alpha(Commons.Color.popups.text, 0.6)
-              font.family: Style.font.resolvedFamily
-              font.pixelSize: Style.font.caption
-            }
-
-            Flow {
-              width: settings.rowWidth
-              spacing: Style.spacing.xs
-              visible: settings.dock.savedStyleNames.length > 0
-
-              Repeater {
-                model: settings.dock.savedStyleNames
-
-                Button {
-                  required property string modelData
-                  text: modelData
-                  bordered: true
-                  selected: settings.dock.activeStyle === modelData
-                  fontFamily: Style.font.resolvedFamily
-                  fontSize: Style.font.bodySmall
-                  foreground: Commons.Color.popups.text
-                  accent: Commons.Color.accent
-                  onClicked: settings.dock.applyStyle(modelData)
-                }
+          Text {
+            visible: settings.dock.savedStyleNames.length === 0
+            width: parent.width
+            text: "Save the current look to switch back to it any time, or paste a code from someone else."
+            color: Util.alpha(Commons.Color.popups.text, 0.6)
+            font.family: Style.font.resolvedFamily
+            font.pixelSize: Style.font.bodySmall
+            wrapMode: Text.WordWrap
+          }
+          Grid {
+            visible: settings.dock.savedStyleNames.length > 0
+            columns: 3
+            columnSpacing: Style.spacing.lg
+            rowSpacing: Style.spacing.lg
+            Repeater {
+              model: settings.dock.savedStyleNames
+              StyleCard {
+                required property string modelData
+                width: Math.floor((settings.rowWidth - Style.spacing.lg * 2) / 3)
+                name: modelData
+                look: settings.dock.savedStyles[modelData] || ({})
+                selected: settings.dock.activeStyle === modelData
+                removable: true
+                onClicked: settings.dock.applyStyle(modelData)
+                onRemoveRequested: settings.dock.deleteStyle(modelData)
               }
             }
-
+          }
+          SettingRow {
+            label: "Keep this look"
+            description: "Save the dock as it is now under a name."
+            DockButton {
+              iconText: "󰆓"
+              text: "Save current…"
+              onClicked: { settings.close(); settings.dock.saveStylePrompt() }
+            }
+          }
+          SettingRow {
+            label: "Share"
+            description: "Copy this look as a short code, or use one you copied from someone else."
             Row {
               spacing: Style.spacing.xs
-
-              Button {
-                iconText: "󰆓"
-                text: "Save current…"
-                bordered: true
-                fontFamily: Style.font.resolvedFamily
-                fontSize: Style.font.bodySmall
-                foreground: Commons.Color.popups.text
-                accent: Commons.Color.accent
-                // The prompt needs the keyboard, which this popup's focus grab
-                // holds, so the popup steps aside first.
-                onClicked: { settings.close(); settings.dock.saveStylePrompt() }
+              DockButton {
+                id: copyCode
+                property bool done: false
+                iconText: done ? "󰄬" : "󰆏"
+                text: done ? "Copied" : "Copy code"
+                onClicked: { settings.dock.copyStyleCode(); done = true; copied.restart() }
+                Timer { id: copied; interval: 1800; onTriggered: copyCode.done = false }
               }
-
-              Button {
-                visible: settings.dock.savedStyleNames.length > 0
-                iconText: "󰆴"
-                text: "Delete…"
-                bordered: true
-                fontFamily: Style.font.resolvedFamily
-                fontSize: Style.font.bodySmall
-                foreground: Commons.Color.popups.text
-                accent: Commons.Color.accent
-                // The prompt needs the keyboard, which this popup's focus grab
-                // holds, so the popup steps aside first.
-                onClicked: { settings.close(); settings.dock.deleteStylePrompt() }
+              DockButton {
+                iconText: "󰆒"
+                text: "Paste code"
+                onClicked: settings.dock.pasteStyleCode()
               }
             }
           }
+        }
+        SettingsSection {
+          width: parent.width
+          page: "background"
+          visible: settings.page === "background"
+          title: "Background"
 
-          Column {
-            width: settings.rowWidth
-            spacing: Style.spacing.xs
-
-            Item {
-              width: settings.rowWidth
-              height: Math.round(Style.font.bodySmall * 1.6)
-
-              Text {
-                anchors.left: parent.left
-                anchors.verticalCenter: parent.verticalCenter
-                text: "Icon Size"
-                color: Commons.Color.popups.text
-                font.family: Style.font.resolvedFamily
-                font.pixelSize: Style.font.bodySmall
-              }
-
-              Text {
-                anchors.right: parent.right
-                anchors.verticalCenter: parent.verticalCenter
-                text: String(Math.round(sizeSlider.liveValue)) + " px"
-                  + (settings.dock.fitted ? "  · shrunk to fit" : "")
-                color: Util.alpha(Commons.Color.popups.text, 0.6)
-                font.family: Style.font.resolvedFamily
-                font.pixelSize: Style.font.caption
-              }
-            }
-
-            DragSlider {
-              id: sizeSlider
-              width: settings.rowWidth
-              minimum: 24
-              maximum: 96
-              step: 2
-              integer: true
-              value: settings.dock.num("iconSize", 44)
-              fillColor: Commons.Color.accent
-              knobColor: Commons.Color.accent
-              onReleased: function(v) {
-                settings.dock.applySetting("iconSize", String(Math.round(v)))
-              }
-            }
+          SettingSlider {
+            visible: settings.dock.glass === ""
+            label: "Background opacity"
+            dock: settings.dock
+            liveKey: "backgroundOpacity"
+            liveScale: 0.01
+            value: Math.round(settings.dock.fraction("backgroundOpacity", 1.0) * 100)
+            onReleased: function(v) { settings.run("opacity", v / 100) }
           }
 
-          Column {
-            width: settings.rowWidth
-            spacing: Style.spacing.xs
-
-            Item {
-              width: settings.rowWidth
-              height: Math.round(Style.font.bodySmall * 1.6)
-
-              Text {
-                anchors.left: parent.left
-                anchors.verticalCenter: parent.verticalCenter
-                text: "Icon magnification"
-                color: Commons.Color.popups.text
-                font.family: Style.font.resolvedFamily
-                font.pixelSize: Style.font.bodySmall
-              }
-
-              Text {
-                anchors.right: parent.right
-                anchors.verticalCenter: parent.verticalCenter
-                text: String(Math.round(zoomSlider.liveValue)) + "%"
-                color: Util.alpha(Commons.Color.popups.text, 0.6)
-                font.family: Style.font.resolvedFamily
-                font.pixelSize: Style.font.caption
-              }
-            }
-
-            DragSlider {
-              id: zoomSlider
-              width: settings.rowWidth
-              minimum: 0
-              maximum: 100
-              step: 5
-              integer: true
-              value: Math.round(settings.dock.fraction("zoom", 0.48) * 100)
-              fillColor: Commons.Color.accent
-              knobColor: Commons.Color.accent
-              onReleased: function(v) {
-                settings.dock.applySetting("zoom", String(v / 100))
-              }
-            }
+          SettingChoice {
+            label: "Corner shape"
+            options: [{ value: "rounded", label: "Rounded" }, { value: "square", label: "Square" }, { value: "pill", label: "Pill" }]
+            value: settings.dock.cornerShape
+            onChanged: function(v) { settings.run("corner-shape", v) }
           }
+        }
 
-          Column {
-            width: settings.rowWidth
-            spacing: Style.spacing.xs
-            visible: settings.dock.flag("magnify", true)
-
-            Item {
-              width: settings.rowWidth
-              height: Math.round(Style.font.bodySmall * 1.6)
-
-              Text {
-                anchors.left: parent.left
-                anchors.verticalCenter: parent.verticalCenter
-                text: "Magnification reach"
-                color: Commons.Color.popups.text
-                font.family: Style.font.resolvedFamily
-                font.pixelSize: Style.font.bodySmall
-              }
-
-              Text {
-                anchors.right: parent.right
-                anchors.verticalCenter: parent.verticalCenter
-                text: "×" + (spreadSlider.liveValue / 100).toFixed(2)
-                color: Util.alpha(Commons.Color.popups.text, 0.6)
-                font.family: Style.font.resolvedFamily
-                font.pixelSize: Style.font.caption
-              }
-            }
-
-            DragSlider {
-              id: spreadSlider
-              width: settings.rowWidth
-              minimum: 50
-              maximum: 200
-              step: 10
-              integer: true
-              value: Math.round(settings.dock.zoomSpread * 100)
-              fillColor: Commons.Color.accent
-              knobColor: Commons.Color.accent
-              onReleased: function(v) {
-                settings.dock.applySetting("zoomSpread", String(Math.round(v) / 100))
-              }
-            }
-          }
+        SettingsSection {
+          width: parent.width
+          page: "background"
+          visible: settings.page === "background"
+          title: "Border"
 
           DockToggle {
-            width: settings.rowWidth
-            label: "Gaussian zoom"
-            description: "Bell-curve falloff instead of the quadratic fishbowl."
-            stored: settings.dock.flag("gaussianZoom", true)
-            foreground: Commons.Color.popups.text
-            accent: Commons.Color.accent
-            onRequestWrite: function(v) { settings.dock.applySetting("gaussianZoom", String(v)) }
-          }
-
-          Column {
-            width: settings.rowWidth
-            spacing: Style.spacing.xs
-
-            Item {
-              width: settings.rowWidth
-              height: Math.round(Style.font.bodySmall * 1.6)
-
-              Text {
-                anchors.left: parent.left
-                anchors.verticalCenter: parent.verticalCenter
-                text: "Background opacity"
-                color: Commons.Color.popups.text
-                font.family: Style.font.resolvedFamily
-                font.pixelSize: Style.font.bodySmall
-              }
-
-              Text {
-                anchors.right: parent.right
-                anchors.verticalCenter: parent.verticalCenter
-                text: Math.round(bgOpacitySlider.liveValue) + "%"
-                color: Util.alpha(Commons.Color.popups.text, 0.6)
-                font.family: Style.font.resolvedFamily
-                font.pixelSize: Style.font.caption
-              }
-            }
-
-            DragSlider {
-              id: bgOpacitySlider
-              width: settings.rowWidth
-              minimum: 0
-              maximum: 100
-              step: 5
-              integer: true
-              value: Math.round(settings.dock.fraction("backgroundOpacity", 1.0) * 100)
-              fillColor: Commons.Color.accent
-              knobColor: Commons.Color.accent
-              onReleased: function(v) {
-                Util.execDetached(settings.dock.configCmd + " opacity " + Util.shellQuote(String(v / 100)))
-              }
-            }
-          }
-
-          Column {
-            width: settings.rowWidth
-            spacing: Style.spacing.sm
-
-            Text {
-              width: settings.rowWidth
-              text: "Corner Shape"
-              color: Commons.Color.popups.text
-              font.family: Style.font.resolvedFamily
-              font.pixelSize: Style.font.bodySmall
-            }
-
-            ButtonGroup {
-              options: [
-                { value: "rounded", label: "Rounded" },
-                { value: "square", label: "Square" },
-                { value: "pill", label: "Pill" }
-              ]
-              value: settings.dock.cornerShape
-              foreground: Commons.Color.popups.text
-              background: Commons.Color.popups.background
-              accent: Commons.Color.accent
-              onChanged: function(v) {
-                Util.execDetached(settings.dock.configCmd + " corner-shape " + Util.shellQuote(String(v)))
-              }
-            }
-          }
-
-          Column {
-            width: settings.rowWidth
-            spacing: Style.spacing.sm
-
-            Text {
-              width: settings.rowWidth
-              text: "Position"
-              color: Commons.Color.popups.text
-              font.family: Style.font.resolvedFamily
-              font.pixelSize: Style.font.bodySmall
-            }
-
-            ButtonGroup {
-              options: [
-                { value: "bottom", label: "Bottom" },
-                { value: "top", label: "Top" },
-                { value: "left", label: "Left" },
-                { value: "right", label: "Right" }
-              ]
-              value: settings.dock.edge
-              foreground: Commons.Color.popups.text
-              background: Commons.Color.popups.background
-              accent: Commons.Color.accent
-              onChanged: function(v) {
-                settings.dock.applySetting("edge", JSON.stringify(String(v)))
-              }
-            }
-          }
-
-          Column {
-            width: settings.rowWidth
-            spacing: Style.spacing.sm
-            visible: !settings.dock.flag("fullWidth", false)
-
-            Text {
-              width: settings.rowWidth
-              text: "Alignment"
-              color: Commons.Color.popups.text
-              font.family: Style.font.resolvedFamily
-              font.pixelSize: Style.font.bodySmall
-            }
-
-            ButtonGroup {
-              options: settings.dock.vertical
-                ? [{ value: "start", label: "Top" }, { value: "center", label: "Middle" }, { value: "end", label: "Bottom" }]
-                : [{ value: "start", label: "Left" }, { value: "center", label: "Center" }, { value: "end", label: "Right" }]
-              value: settings.dock.align
-              foreground: Commons.Color.popups.text
-              background: Commons.Color.popups.background
-              accent: Commons.Color.accent
-              onChanged: function(v) {
-                settings.dock.applySetting("align", JSON.stringify(String(v)))
-              }
-            }
-          }
-
-          Column {
-            width: settings.rowWidth
-            spacing: Style.spacing.sm
-            visible: (Quickshell.screens || []).length > 1 || settings.dock.monitorsSetting !== undefined
-
-            Text {
-              width: settings.rowWidth
-              text: "Show on"
-              color: Commons.Color.popups.text
-              font.family: Style.font.resolvedFamily
-              font.pixelSize: Style.font.bodySmall
-            }
-
-            ButtonGroup {
-              options: {
-                var opts = [{ value: "all", label: "All" }, { value: "focused", label: "Focused" }]
-                var sc = Quickshell.screens || []
-                for (var i = 0; i < sc.length && opts.length < 5; i++)
-                  opts.push({ value: "=" + String(sc[i].name || ""), label: String(sc[i].name || "") })
-                return opts
-              }
-              value: {
-                var m = settings.dock.monitorsSetting
-                if (Array.isArray(m)) return m.length === 1 ? "=" + String(m[0]) : ""
-                return String(m || "") === "focused" ? "focused" : "all"
-              }
-              foreground: Commons.Color.popups.text
-              background: Commons.Color.popups.background
-              accent: Commons.Color.accent
-              onChanged: function(v) {
-                var s = String(v)
-                if (s === "all") settings.dock.applySetting("monitors", "null")
-                else if (s === "focused") settings.dock.applySetting("monitors", JSON.stringify("focused"))
-                else settings.dock.applySetting("monitors", JSON.stringify([s.slice(1)]))
-              }
-            }
-          }
-
-          DockToggle {
-            width: settings.rowWidth
-            label: "Full length"
-            description: "Span the whole edge of the screen."
-            stored: settings.dock.flag("fullWidth", false)
-            foreground: Commons.Color.popups.text
-            accent: Commons.Color.accent
-            onRequestWrite: function(v) { settings.dock.applySetting("fullWidth", String(v)) }
-          }
-
-          DockToggle {
-            width: settings.rowWidth
             label: "Border"
-            description: "Outline around the dock card."
+            description: "Outline around the dock."
+            width: parent.width
             stored: settings.dock.flag("border", true)
-            foreground: Commons.Color.popups.text
-            accent: Commons.Color.accent
             onRequestWrite: function(v) { settings.dock.applySetting("border", String(v)) }
           }
 
-          Column {
-            width: settings.rowWidth
-            spacing: Style.spacing.xs
-            // Only meaningful with the border on, like the glow controls below.
-            visible: settings.dock.flag("border", true)
-
-            Item {
-              width: settings.rowWidth
-              height: Math.round(Style.font.bodySmall * 1.6)
-
-              Text {
-                anchors.left: parent.left
-                anchors.verticalCenter: parent.verticalCenter
-                text: "Border opacity"
-                color: Commons.Color.popups.text
-                font.family: Style.font.resolvedFamily
-                font.pixelSize: Style.font.bodySmall
-              }
-
-              Text {
-                anchors.right: parent.right
-                anchors.verticalCenter: parent.verticalCenter
-                text: Math.round(borderOpacitySlider.liveValue) + "%"
-                color: Util.alpha(Commons.Color.popups.text, 0.6)
-                font.family: Style.font.resolvedFamily
-                font.pixelSize: Style.font.caption
-              }
-            }
-
-            DragSlider {
-              id: borderOpacitySlider
-              width: settings.rowWidth
-              minimum: 0
-              maximum: 100
-              step: 5
-              integer: true
-              value: Math.round(settings.dock.fraction("borderOpacity", 1.0) * 100)
-              fillColor: Commons.Color.accent
-              knobColor: Commons.Color.accent
-              onReleased: function(v) {
-                settings.dock.applySetting("borderOpacity", String(v / 100))
-              }
-            }
+          SettingSlider {
+            visible: settings.advanced && settings.dock.flag("border", true)
+            label: "Border opacity"
+            dock: settings.dock
+            liveKey: "borderOpacity"
+            liveScale: 0.01
+            value: Math.round(settings.dock.fraction("borderOpacity", 1.0) * 100)
+            onReleased: function(v) { settings.dock.applySetting("borderOpacity", String(v / 100)) }
           }
-      }
+        }
 
-      SettingsSection {
-        width: settings.contentWidth
-        title: "Glow & shadow"
+        SettingsSection {
+          width: parent.width
+          page: "background"
+          visible: settings.page === "background"
+          title: "Glow"
 
           DockToggle {
-            width: settings.rowWidth
             label: "Border glow"
             description: "Soft halo blooming out from the dock's border."
+            width: parent.width
             stored: settings.dock.flag("glow", false)
-            foreground: Commons.Color.popups.text
-            accent: Commons.Color.accent
-            onRequestWrite: function(v) {
-              Util.execDetached(settings.dock.configCmd + " glow " + (v ? "true" : "false"))
-            }
+            onRequestWrite: function(v) { settings.run("glow", v) }
           }
 
-          Column {
-            width: settings.rowWidth
-            spacing: Style.spacing.lg
+          SettingSlider {
             visible: settings.dock.flag("glow", false)
-
-            Column {
-              width: settings.rowWidth
-              spacing: Style.spacing.xs
-
-              Item {
-                width: settings.rowWidth
-                height: Math.round(Style.font.bodySmall * 1.6)
-
-                Text {
-                  anchors.left: parent.left
-                  anchors.verticalCenter: parent.verticalCenter
-                  text: "Glow strength"
-                  color: Commons.Color.popups.text
-                  font.family: Style.font.resolvedFamily
-                  font.pixelSize: Style.font.bodySmall
-                }
-
-                Text {
-                  anchors.right: parent.right
-                  anchors.verticalCenter: parent.verticalCenter
-                  text: Math.round(glowStrengthSlider.liveValue) + "%"
-                  color: Util.alpha(Commons.Color.popups.text, 0.6)
-                  font.family: Style.font.resolvedFamily
-                  font.pixelSize: Style.font.caption
-                }
-              }
-
-              DragSlider {
-                id: glowStrengthSlider
-                width: settings.rowWidth
-                minimum: 0
-                maximum: 100
-                step: 5
-                integer: true
-                value: Math.round(settings.dock.fraction("glowAmount", 0.5) * 100)
-                fillColor: Commons.Color.accent
-                knobColor: Commons.Color.accent
-                onReleased: function(v) {
-                Util.execDetached(settings.dock.configCmd + " glow-amount " + Util.shellQuote(String(v / 100)))
-              }
-              }
-            }
-
-            Column {
-              width: settings.rowWidth
-              spacing: Style.spacing.sm
-
-              Text {
-                width: settings.rowWidth
-                text: "Glow focus"
-                color: Commons.Color.popups.text
-                font.family: Style.font.resolvedFamily
-                font.pixelSize: Style.font.bodySmall
-              }
-
-              ButtonGroup {
-                options: [
-                  { value: "full", label: "Full" },
-                  { value: "top", label: "Top" },
-                  { value: "bottom", label: "Bottom" }
-                ]
-                value: {
-                  var focus = String(settings.dock.config.glowFocus || "")
-                  return (focus === "bottom" || focus === "top") ? focus : "full"
-                }
-                foreground: Commons.Color.popups.text
-                background: Commons.Color.popups.background
-                accent: Commons.Color.accent
-                onChanged: function(v) {
-                  Util.execDetached(settings.dock.configCmd + " glow-focus " + Util.shellQuote(String(v)))
-                }
-              }
-            }
+            label: "Glow strength"
+            dock: settings.dock
+            liveKey: "glowAmount"
+            liveScale: 0.01
+            value: Math.round(settings.dock.fraction("glowAmount", 0.5) * 100)
+            onReleased: function(v) { settings.run("glow-amount", v / 100) }
           }
+
+          SettingChoice {
+            visible: settings.advanced && settings.dock.flag("glow", false)
+            label: "Glow focus"
+            description: "Which side the glow comes from."
+            options: [{ value: "full", label: "Full" }, { value: "top", label: "Top" }, { value: "bottom", label: "Bottom" }]
+            value: settings.oneOf(settings.dock.config.glowFocus, ["top", "bottom"], "full")
+            onChanged: function(v) { settings.run("glow-focus", v) }
+          }
+        }
+
+        SettingsSection {
+          width: parent.width
+          page: "background"
+          visible: settings.page === "background"
+          title: "Shadow"
 
           DockToggle {
-            width: settings.rowWidth
             label: "Drop shadow"
-            description: "Soft shadow round the dock; stands out on light themes and busy wallpapers."
+            description: "Lifts the dock off light themes and busy wallpapers."
+            width: parent.width
             stored: settings.dock.flag("shadow", false)
-            foreground: Commons.Color.popups.text
-            accent: Commons.Color.accent
             onRequestWrite: function(v) { settings.dock.applySetting("shadow", String(v)) }
           }
 
-          Column {
-            width: settings.rowWidth
-            spacing: Style.spacing.xs
-            visible: settings.dock.flag("shadow", false)
-
-            Item {
-              width: settings.rowWidth
-              height: Math.round(Style.font.bodySmall * 1.6)
-
-              Text {
-                anchors.left: parent.left
-                anchors.verticalCenter: parent.verticalCenter
-                text: "Shadow strength"
-                color: Commons.Color.popups.text
-                font.family: Style.font.resolvedFamily
-                font.pixelSize: Style.font.bodySmall
-              }
-
-              Text {
-                anchors.right: parent.right
-                anchors.verticalCenter: parent.verticalCenter
-                text: Math.round(shadowSlider.liveValue) + "%"
-                color: Util.alpha(Commons.Color.popups.text, 0.6)
-                font.family: Style.font.resolvedFamily
-                font.pixelSize: Style.font.caption
-              }
-            }
-
-            DragSlider {
-              id: shadowSlider
-              width: settings.rowWidth
-              minimum: 0
-              maximum: 100
-              step: 5
-              integer: true
-              value: Math.round(settings.dock.shadowStrength * 100)
-              fillColor: Commons.Color.accent
-              knobColor: Commons.Color.accent
-              onReleased: function(v) {
-                settings.dock.applySetting("shadowStrength", String(Math.round(v) / 100))
-              }
-            }
+          SettingSlider {
+            visible: settings.advanced && settings.dock.flag("shadow", false)
+            label: "Shadow strength"
+            dock: settings.dock
+            liveKey: "shadowStrength"
+            liveScale: 0.01
+            value: Math.round(settings.dock.shadowStrength * 100)
+            onReleased: function(v) { settings.dock.applySetting("shadowStrength", String(Math.round(v) / 100)) }
           }
-      }
+        }
 
-      SettingsSection {
-        width: settings.contentWidth
-        title: "Behaviour"
+        SettingsSection {
+          width: parent.width
+          page: "icons"
+          visible: settings.page === "icons"
+          title: "Size"
 
-          DockToggle {
-            width: settings.rowWidth
-            label: "Auto-hide"
-            description: "Slide the dock off-screen until the edge is brushed."
-            stored: settings.dock.flag("autohide", true)
-            foreground: Commons.Color.popups.text
-            accent: Commons.Color.accent
-            onRequestWrite: function(v) { settings.dock.applySetting("autohide", String(v)) }
+          SettingSlider {
+            label: "Icon size"
+            dock: settings.dock
+            liveKey: "iconSize"
+            liveScale: 1
+            description: settings.dock.fitted ? "Shrunk for now so the dock fits the screen." : ""
+            value: settings.dock.num("iconSize", 44)
+            minimum: 24
+            maximum: 96
+            step: 2
+            format: function(v) { return Math.round(v) + " px" }
+            onReleased: function(v) { settings.dock.applySetting("iconSize", String(Math.round(v))) }
           }
 
           DockToggle {
-            width: settings.rowWidth
-            label: "Show icon name on hover"
-            description: "Show the icon's name when hovering over it."
-            stored: settings.dock.flag("tooltips", true)
-            foreground: Commons.Color.popups.text
-            accent: Commons.Color.accent
-            onRequestWrite: function(v) { settings.dock.applySetting("tooltips", String(v)) }
-          }
-
-          DockToggle {
-            width: settings.rowWidth
-            label: "Show running apps"
-            description: "List open apps that aren't pinned after a divider."
-            stored: settings.dock.flag("showRunning", true)
-            foreground: Commons.Color.popups.text
-            accent: Commons.Color.accent
-            onRequestWrite: function(v) { settings.dock.applySetting("showRunning", String(v)) }
-          }
-
-          DockToggle {
-            width: settings.rowWidth
-            visible: settings.dock.flag("autohide", true)
-            label: "Hide over fullscreen apps"
-            description: "Brushing the edge won't reveal the dock over a fullscreen game or video."
-            stored: settings.dock.flag("dodge", true)
-            foreground: Commons.Color.popups.text
-            accent: Commons.Color.accent
-            onRequestWrite: function(v) { settings.dock.applySetting("dodge", String(v)) }
-          }
-
-          DockToggle {
-            width: settings.rowWidth
-            visible: settings.dock.flag("autohide", true)
-            label: "Intelli-hide"
-            description: "Keep the dock up until a window covers it, then slide it away."
-            stored: settings.dock.flag("intellihide", false)
-            foreground: Commons.Color.popups.text
-            accent: Commons.Color.accent
-            onRequestWrite: function(v) { settings.dock.applySetting("intellihide", String(v)) }
-          }
-
-          Column {
-            width: settings.rowWidth
-            spacing: Style.spacing.xs
-            visible: settings.dock.flag("autohide", true)
-
-            Item {
-              width: settings.rowWidth
-              height: Math.round(Style.font.bodySmall * 1.6)
-
-              Text {
-                anchors.left: parent.left
-                anchors.verticalCenter: parent.verticalCenter
-                text: "Hide delay"
-                color: Commons.Color.popups.text
-                font.family: Style.font.resolvedFamily
-                font.pixelSize: Style.font.bodySmall
-              }
-
-              Text {
-                anchors.right: parent.right
-                anchors.verticalCenter: parent.verticalCenter
-                text: String(Math.round(hideDelaySlider.liveValue)) + " ms"
-                color: Util.alpha(Commons.Color.popups.text, 0.6)
-                font.family: Style.font.resolvedFamily
-                font.pixelSize: Style.font.caption
-              }
-            }
-
-            DragSlider {
-              id: hideDelaySlider
-              width: settings.rowWidth
-              minimum: 0
-              maximum: 2000
-              step: 50
-              integer: true
-              value: settings.dock.hideDelay
-              fillColor: Commons.Color.accent
-              knobColor: Commons.Color.accent
-              onReleased: function(v) {
-                settings.dock.applySetting("hideDelay", String(Math.round(v)))
-              }
-            }
-          }
-
-          Column {
-            width: settings.rowWidth
-            spacing: Style.spacing.sm
-            visible: settings.dock.flag("autohide", true)
-
-            Text {
-              width: settings.rowWidth
-              text: "How it appears"
-              color: Commons.Color.popups.text
-              font.family: Style.font.resolvedFamily
-              font.pixelSize: Style.font.bodySmall
-            }
-
-            ButtonGroup {
-              options: [{ value: "slide", label: "Slide" }, { value: "fade", label: "Fade" }, { value: "slideFade", label: "Slide + fade" }]
-              value: settings.dock.revealStyle
-              foreground: Commons.Color.popups.text
-              background: Commons.Color.popups.background
-              accent: Commons.Color.accent
-              onChanged: function(v) {
-                settings.dock.applySetting("revealStyle", v === "slide" ? "null" : JSON.stringify(String(v)))
-              }
-            }
-          }
-
-          Column {
-            width: settings.rowWidth
-            spacing: Style.spacing.sm
-
-            Text {
-              width: settings.rowWidth
-              text: "Menu icon opens"
-              color: Commons.Color.popups.text
-              font.family: Style.font.resolvedFamily
-              font.pixelSize: Style.font.bodySmall
-            }
-
-            ButtonGroup {
-              options: [{ value: "dock", label: "App grid" }, { value: "omarchy", label: "Omarchy menu" }]
-              value: settings.dock.appsMenu
-              foreground: Commons.Color.popups.text
-              background: Commons.Color.popups.background
-              accent: Commons.Color.accent
-              onChanged: function(v) {
-                settings.dock.applySetting("appsMenu", v === "dock" ? "null" : JSON.stringify(String(v)))
-              }
-            }
-
-            Text {
-              width: settings.rowWidth
-              text: "Drag an app from the grid onto the dock to pin it there."
-              wrapMode: Text.Wrap
-              color: Util.alpha(Commons.Color.popups.text, 0.6)
-              font.family: Style.font.resolvedFamily
-              font.pixelSize: Style.font.caption
-            }
-          }
-
-          Column {
-            width: settings.rowWidth
-            spacing: Style.spacing.sm
-
-            Text {
-              width: settings.rowWidth
-              text: "Running apps from"
-              color: Commons.Color.popups.text
-              font.family: Style.font.resolvedFamily
-              font.pixelSize: Style.font.bodySmall
-            }
-
-            ButtonGroup {
-              options: [{ value: "none", label: "Everywhere" }, { value: "workspace", label: "Workspace" }, { value: "monitor", label: "Monitor" }]
-              value: settings.dock.isolate
-              foreground: Commons.Color.popups.text
-              background: Commons.Color.popups.background
-              accent: Commons.Color.accent
-              onChanged: function(v) {
-                settings.dock.applySetting("isolate", v === "none" ? "null" : JSON.stringify(String(v)))
-              }
-            }
-          }
-
-          DockToggle {
-            width: settings.rowWidth
+            visible: settings.advanced
             label: "Fit to screen"
             description: "Shrink the icons when the dock is longer than the screen."
+            width: parent.width
             stored: settings.dock.flag("fitToScreen", true)
-            foreground: Commons.Color.popups.text
-            accent: Commons.Color.accent
             onRequestWrite: function(v) { settings.dock.applySetting("fitToScreen", String(v)) }
           }
+          SettingSlider {
+            visible: settings.advanced
+            label: "Spacing"
+            description: "Room between the icons."
+            dock: settings.dock
+            liveKey: "spacing"
+            liveScale: 1
+            value: settings.dock.num0("spacing", 6)
+            minimum: 0
+            maximum: 30
+            step: 1
+            format: function(v) { return Math.round(v) + " px" }
+            onReleased: function(v) { settings.dock.applySetting("spacing", String(Math.round(v))) }
+          }
+          SettingSlider {
+            visible: settings.advanced
+            label: "Icon opacity"
+            description: ""
+            dock: settings.dock
+            liveKey: "iconOpacity"
+            liveScale: 0.01
+            value: Math.round(settings.dock.iconOpacity * 100)
+            minimum: 10
+            maximum: 100
+            step: 5
+            format: function(v) { return Math.round(v) + "%" }
+            onReleased: function(v) { settings.dock.applySetting("iconOpacity", String(Math.round(v) / 100)) }
+          }
+        }
+
+        SettingsSection {
+          width: parent.width
+          page: "icons"
+          visible: settings.page === "icons"
+          title: "Colour"
 
           DockToggle {
-            width: settings.rowWidth
-            label: "Notification badges"
-            description: "Count unread notifications on each app's icon."
-            stored: settings.dock.flag("notificationBadges", true)
-            foreground: Commons.Color.popups.text
-            accent: Commons.Color.accent
-            onRequestWrite: function(v) { settings.dock.applySetting("notificationBadges", String(v)) }
+            label: "Omarchy theme icons"
+            description: "Use the theme-coloured icons from the app menu. Apps without one keep their own."
+            width: parent.width
+            stored: settings.dock.themedIcons
+            onRequestWrite: function(v) { settings.dock.applySetting("themedIcons", String(v)) }
+          }
+          DockToggle {
+            visible: settings.advanced
+            label: "One-colour icons"
+            description: "Draw every icon in the text colour."
+            width: parent.width
+            stored: settings.dock.flag("monochrome", false)
+            onRequestWrite: function(v) { settings.dock.applySetting("monochrome", String(v)) }
+          }
+          DockToggle {
+            visible: settings.advanced
+            label: "Icon tiles"
+            description: "Put each icon on a rounded tile."
+            width: parent.width
+            stored: settings.dock.flag("tiles", false)
+            onRequestWrite: function(v) { settings.dock.applySetting("tiles", String(v)) }
+          }
+        }
+
+        SettingsSection {
+          width: parent.width
+          page: "icons"
+          visible: settings.page === "icons"
+          title: "Magnification"
+
+          SettingSlider {
+            label: "Magnification"
+            dock: settings.dock
+            liveKey: "zoom"
+            liveScale: 0.01
+            description: "How much icons grow under the pointer."
+            value: Math.round(settings.dock.fraction("zoom", 0.48) * 100)
+            onReleased: function(v) { settings.dock.applySetting("zoom", String(v / 100)) }
+          }
+
+          SettingSlider {
+            visible: settings.advanced && settings.dock.flag("magnify", true)
+            label: "Reach"
+            dock: settings.dock
+            liveKey: "zoomSpread"
+            liveScale: 0.01
+            description: "How far the effect spreads to nearby icons."
+            value: Math.round(settings.dock.zoomSpread * 100)
+            minimum: 50
+            maximum: 200
+            step: 10
+            format: function(v) { return "×" + (v / 100).toFixed(1) }
+            onReleased: function(v) { settings.dock.applySetting("zoomSpread", String(Math.round(v) / 100)) }
+          }
+          SettingSlider {
+            visible: settings.advanced && settings.dock.flag("magnify", true)
+            label: "Lift"
+            description: "How far a magnified icon rises out of the dock."
+            dock: settings.dock
+            liveKey: "zoomRaise"
+            liveScale: 0.01
+            value: Math.round(settings.dock.zoomRaise * 100)
+            minimum: 0
+            maximum: 100
+            step: 5
+            format: function(v) { return Math.round(v) + "%" }
+            onReleased: function(v) { settings.dock.applySetting("zoomRaise", String(Math.round(v) / 100)) }
           }
 
           DockToggle {
-            width: settings.rowWidth
-            label: "Window previews"
-            description: "Show live thumbnails of an app's windows in its right-click menu."
-            stored: settings.dock.flag("previews", true)
-            foreground: Commons.Color.popups.text
-            accent: Commons.Color.accent
-            onRequestWrite: function(v) { settings.dock.applySetting("previews", String(v)) }
+            visible: settings.advanced
+            label: "Smooth curve"
+            description: "Gaussian zoom: a gentle bell curve instead of the fishbowl shape."
+            width: parent.width
+            stored: settings.dock.flag("gaussianZoom", true)
+            onRequestWrite: function(v) { settings.dock.applySetting("gaussianZoom", String(v)) }
+          }
+        }
+
+        SettingsSection {
+          width: parent.width
+          page: "icons"
+          visible: settings.page === "icons"
+          title: "Animation"
+          SettingChoice {
+            label: "Motion"
+            description: "How the whole dock moves: magnifying, opening, dragging and hiding."
+            options: [{ value: "calm", label: "Calm" }, { value: "normal", label: "Normal" }, { value: "lively", label: "Lively" }]
+            value: settings.dock.motion
+            onChanged: function(v) { settings.setChoice("motion", v, "normal") }
           }
 
           DockToggle {
-            width: settings.rowWidth
-            label: "Bounce for attention"
-            description: "Bounce an app's icon when one of its windows needs you."
-            stored: settings.dock.flag("attention", true)
-            foreground: Commons.Color.popups.text
-            accent: Commons.Color.accent
-            onRequestWrite: function(v) { settings.dock.applySetting("attention", String(v)) }
+            visible: settings.advanced
+            label: "Animate icons"
+            description: "Grow an icon in when its app opens and shrink it away when it closes."
+            width: parent.width
+            stored: settings.dock.flag("animateIcons", true)
+            onRequestWrite: function(v) { settings.dock.applySetting("animateIcons", String(v)) }
           }
 
           DockToggle {
-            width: settings.rowWidth
+            visible: settings.advanced
             label: "Launch feedback"
             description: "Pulse an app's icon until its window opens."
+            width: parent.width
             stored: settings.dock.flag("launchFeedback", true)
-            foreground: Commons.Color.popups.text
-            accent: Commons.Color.accent
             onRequestWrite: function(v) { settings.dock.applySetting("launchFeedback", String(v)) }
           }
 
           DockToggle {
-            width: settings.rowWidth
-            label: "Animate icons"
-            description: "Grow an app's icon in when it opens and shrink it away when it closes."
-            stored: settings.dock.flag("animateIcons", true)
-            foreground: Commons.Color.popups.text
-            accent: Commons.Color.accent
-            onRequestWrite: function(v) { settings.dock.applySetting("animateIcons", String(v)) }
+            visible: settings.advanced
+            label: "Bounce for attention"
+            description: "Bounce an app's icon when one of its windows needs you."
+            width: parent.width
+            stored: settings.dock.flag("attention", true)
+            onRequestWrite: function(v) { settings.dock.applySetting("attention", String(v)) }
           }
-      }
+        }
 
-      SettingsSection {
-        width: settings.contentWidth
-        title: "Indicators & labels"
+        SettingsSection {
+          width: parent.width
+          page: "position"
+          visible: settings.page === "position"
+          title: "Placement"
 
-          Column {
-            width: settings.rowWidth
-            spacing: Style.spacing.sm
-
-            Text {
-              width: settings.rowWidth
-              text: "Running indicator"
-              color: Commons.Color.popups.text
-              font.family: Style.font.resolvedFamily
-              font.pixelSize: Style.font.bodySmall
-            }
-
-            ButtonGroup {
-              options: [{ value: "dot", label: "Dot" }, { value: "dots", label: "Dots" }, { value: "line", label: "Line" }, { value: "none", label: "None" }]
-              value: settings.dock.runningIndicator
-              foreground: Commons.Color.popups.text
-              background: Commons.Color.popups.background
-              accent: Commons.Color.accent
-              onChanged: function(v) {
-                settings.dock.applySetting("runningIndicator", v === "dot" ? "null" : JSON.stringify(String(v)))
-              }
-            }
+          SettingChoice {
+            label: "Screen edge"
+            options: [{ value: "bottom", label: "Bottom" }, { value: "top", label: "Top" }, { value: "left", label: "Left" }, { value: "right", label: "Right" }]
+            value: settings.dock.edge
+            onChanged: function(v) { settings.dock.applySetting("edge", JSON.stringify(v)) }
           }
 
-          Column {
-            width: settings.rowWidth
-            spacing: Style.spacing.sm
-            visible: settings.dock.runningIndicator !== "none"
+          DockToggle {
+            label: "Full length"
+            description: "Span the whole edge of the screen."
+            width: parent.width
+            stored: settings.dock.flag("fullWidth", false)
+            onRequestWrite: function(v) { settings.dock.applySetting("fullWidth", String(v)) }
+          }
 
-            Text {
-              width: settings.rowWidth
-              text: "Indicator colour and side"
-              color: Commons.Color.popups.text
-              font.family: Style.font.resolvedFamily
-              font.pixelSize: Style.font.bodySmall
+          SettingChoice {
+            visible: !settings.dock.flag("fullWidth", false)
+            label: "Alignment"
+            options: settings.dock.vertical
+              ? [{ value: "start", label: "Top" }, { value: "center", label: "Middle" }, { value: "end", label: "Bottom" }]
+              : [{ value: "start", label: "Left" }, { value: "center", label: "Center" }, { value: "end", label: "Right" }]
+            value: settings.dock.align
+            onChanged: function(v) { settings.dock.applySetting("align", JSON.stringify(v)) }
+          }
+        }
+
+        SettingsSection {
+          width: parent.width
+          page: "position"
+          visible: settings.page === "position"
+          title: "Height"
+
+          SettingSlider {
+            label: "Float"
+            dock: settings.dock
+            liveKey: "edgeGap"
+            liveScale: 1
+            description: "How far the dock sits off the screen edge."
+            value: settings.floatGap
+            minimum: 0
+            maximum: 80
+            step: 2
+            format: function(v) { return v < 1 ? "Flush" : Math.round(v) + " px" }
+            onReleased: function(v) { settings.dock.applySetting("edgeGap", String(Math.round(v))) }
+          }
+
+          SettingSlider {
+            label: "Thickness"
+            dock: settings.dock
+            liveKey: "padding"
+            liveScale: 1
+            description: "Space between the icons and the dock's edges."
+            value: settings.dock.num0("padding", 8)
+            minimum: 0
+            maximum: 30
+            step: 1
+            format: function(v) { return Math.round(v) + " px" }
+            onReleased: function(v) { settings.dock.applySetting("padding", String(Math.round(v))) }
+          }
+        }
+
+        SettingsSection {
+          width: parent.width
+          page: "position"
+          visible: settings.page === "position" && ((Quickshell.screens || []).length > 1 || settings.dock.monitorsSetting !== undefined)
+          title: "Monitors"
+
+          SettingChoice {
+            label: "Show on"
+            options: settings.monitorOptions
+            value: settings.monitorValue
+            onChanged: function(v) { settings.setMonitor(v) }
+          }
+        }
+
+        SettingsSection {
+          width: parent.width
+          page: "hiding"
+          visible: settings.page === "hiding"
+          title: "Auto-hide"
+
+          DockToggle {
+            label: "Auto-hide"
+            description: "Slide the dock off-screen until the pointer reaches the edge."
+            width: parent.width
+            stored: settings.dock.flag("autohide", true)
+            onRequestWrite: function(v) { settings.dock.applySetting("autohide", String(v)) }
+          }
+
+          DockToggle {
+            visible: settings.dock.flag("autohide", true)
+            label: "Only hide behind windows"
+            description: "Intelli-hide: the dock stays up until a window covers it."
+            width: parent.width
+            stored: settings.dock.flag("intellihide", false)
+            onRequestWrite: function(v) { settings.dock.applySetting("intellihide", String(v)) }
+          }
+
+          DockToggle {
+            visible: settings.dock.flag("autohide", true)
+            label: "Stay hidden over fullscreen apps"
+            description: "Reaching the edge won't bring the dock up over a game or video."
+            width: parent.width
+            stored: settings.dock.flag("dodge", true)
+            onRequestWrite: function(v) { settings.dock.applySetting("dodge", String(v)) }
+          }
+          DockToggle {
+            visible: settings.advanced && settings.dock.flag("autohide", true)
+            label: "Reveal along the whole edge"
+            description: "Not only where the dock sits."
+            width: parent.width
+            stored: settings.dock.flag("hotspotFullWidth", false)
+            onRequestWrite: function(v) { settings.dock.applySetting("hotspotFullWidth", String(v)) }
+          }
+          DockToggle {
+            visible: settings.advanced && settings.dock.flag("autohide", true)
+            label: "Show on empty workspaces"
+            description: "Keep the dock up while a workspace has no windows."
+            width: parent.width
+            stored: settings.dock.flag("showWhenEmpty", false)
+            onRequestWrite: function(v) { settings.dock.applySetting("showWhenEmpty", String(v)) }
+          }
+        }
+
+        SettingsSection {
+          width: parent.width
+          page: "hiding"
+          visible: settings.advanced && settings.page === "hiding" && settings.dock.flag("autohide", true)
+          title: "Motion"
+
+          SettingSlider {
+            label: "Hide delay"
+            description: "How long the dock waits after the pointer leaves."
+            value: settings.dock.hideDelay
+            maximum: 2000
+            step: 50
+            format: function(v) { return Math.round(v) + " ms" }
+            onReleased: function(v) { settings.dock.applySetting("hideDelay", String(Math.round(v))) }
+          }
+
+          SettingChoice {
+            label: "How it appears"
+            options: [{ value: "slide", label: "Slide" }, { value: "fade", label: "Fade" }, { value: "slideFade", label: "Slide + fade" }]
+            value: settings.dock.revealStyle
+            onChanged: function(v) { settings.setChoice("revealStyle", v, "slide") }
+          }
+        }
+
+        SettingsSection {
+          width: parent.width
+          page: "apps"
+          visible: settings.page === "apps"
+          title: "Window previews"
+
+          DockToggle {
+            label: "Preview on hover"
+            description: "Rest the pointer on an open app to see its windows."
+            width: parent.width
+            stored: settings.dock.flag("hoverPreviews", true)
+            onRequestWrite: function(v) { settings.dock.applySetting("hoverPreviews", String(v)) }
+          }
+          DockToggle {
+            visible: settings.dock.flag("hoverPreviews", true)
+            label: "Media controls"
+            description: "Play, pause and skip in the preview of a playing app."
+            width: parent.width
+            stored: settings.dock.flag("mediaControls", true)
+            onRequestWrite: function(v) { settings.dock.applySetting("mediaControls", String(v)) }
+          }
+
+          DockToggle {
+            visible: settings.advanced
+            label: "Preview in the right-click menu"
+            description: "Show the same live thumbnails above the menu."
+            width: parent.width
+            stored: settings.dock.flag("previews", true)
+            onRequestWrite: function(v) { settings.dock.applySetting("previews", String(v)) }
+          }
+        }
+
+        SettingsSection {
+          width: parent.width
+          page: "apps"
+          visible: settings.page === "apps"
+          title: "Running apps"
+
+          DockToggle {
+            label: "Show running apps"
+            description: "List open apps that aren't pinned after a divider."
+            width: parent.width
+            stored: settings.dock.flag("showRunning", true)
+            onRequestWrite: function(v) { settings.dock.applySetting("showRunning", String(v)) }
+          }
+
+          SettingChoice {
+            visible: settings.advanced
+            label: "Show apps from"
+            options: [{ value: "none", label: "Everywhere" }, { value: "workspace", label: "Workspace" }, { value: "monitor", label: "Monitor" }]
+            value: settings.dock.isolate
+            onChanged: function(v) { settings.setChoice("isolate", v, "none") }
+          }
+        }
+
+        SettingsSection {
+          width: parent.width
+          page: "apps"
+          visible: settings.page === "apps"
+          title: "Menu icon"
+
+          SettingChoice {
+            label: "Menu icon opens"
+            description: "Drag an app from the grid onto the dock to pin it."
+            options: [{ value: "dock", label: "App grid" }, { value: "omarchy", label: "Omarchy menu" }]
+            value: settings.dock.appsMenu
+            onChanged: function(v) { settings.setChoice("appsMenu", v, "dock") }
+          }
+        }
+
+        SettingsSection {
+          width: parent.width
+          page: "keyboard"
+          visible: settings.page === "keyboard"
+          title: "Shortcut"
+          ShortcutRow {
+            id: shortcutRow
+            service: settings.dock.shortcut
+            window: settings
+            onPicked: function(shortcut) { settings.dock.applySetting("shortcut", JSON.stringify(shortcut)) }
+            onFinished: panel.forceActiveFocus()
+          }
+          SettingRow {
+            label: "Try it now"
+            description: "Closes this window and hands the keyboard to the dock."
+            DockButton {
+              iconText: "󰌌"
+              text: "Start"
+              onClicked: { settings.close(); settings.dock.beginKeys() }
             }
+          }
+        }
 
-            ButtonGroup {
-              options: [{ value: "accent", label: "Accent" }, { value: "text", label: "Text" }]
-              value: (String(settings.dock.config.indicatorColor || "") || "accent")
-              foreground: Commons.Color.popups.text
-              background: Commons.Color.popups.background
-              accent: Commons.Color.accent
-              onChanged: function(v) {
-                settings.dock.applySetting("indicatorColor", v === "accent" ? "null" : JSON.stringify(String(v)))
+        SettingsSection {
+          width: parent.width
+          page: "keyboard"
+          visible: settings.page === "keyboard"
+          title: "On the dock"
+          KeyRow {
+            label: "Move along the dock"
+            description: "H J K L and Tab work too."
+            keys: ["←", "→", "↑", "↓"]
+          }
+          KeyRow {
+            label: "First or last icon"
+            description: ""
+            keys: ["Home", "End"]
+          }
+          KeyRow {
+            label: "Open"
+            description: "Opens the app, or a folder."
+            keys: ["Enter", "Space"]
+          }
+          KeyRow {
+            label: "Go straight to an icon"
+            description: "The numbers show on the icons."
+            keys: ["1 – 9"]
+          }
+          KeyRow {
+            label: "Right-click menu"
+            description: ""
+            keys: ["M"]
+          }
+          KeyRow {
+            label: "Leave"
+            description: "Pressing your shortcut again works too."
+            keys: ["Esc"]
+          }
+        }
+
+        SettingsSection {
+          width: parent.width
+          page: "keyboard"
+          visible: settings.page === "keyboard"
+          title: "In this window"
+          KeyRow {
+            label: "Change page"
+            description: ""
+            keys: ["↑", "↓"]
+          }
+          KeyRow {
+            label: "Search every setting"
+            description: "Just start typing."
+            keys: ["A – Z"]
+          }
+          KeyRow {
+            label: "Close"
+            description: ""
+            keys: ["Esc"]
+          }
+        }
+
+        SettingsSection {
+          width: parent.width
+          page: "indicators"
+          visible: settings.page === "indicators"
+          title: "Open apps"
+
+          SettingChoice {
+            label: "Running indicator"
+            description: "The mark beside an app that is open."
+            options: [{ value: "dot", label: "Dot" }, { value: "dots", label: "Dots" }, { value: "line", label: "Line" }, { value: "none", label: "None" }]
+            value: settings.dock.runningIndicator
+            onChanged: function(v) { settings.setChoice("runningIndicator", v, "dot") }
+          }
+
+          SettingChoice {
+            visible: settings.advanced && settings.dock.runningIndicator !== "none"
+            label: "Indicator colour"
+            options: [{ value: "accent", label: "Accent" }, { value: "text", label: "Text" }]
+            value: settings.oneOf(settings.dock.config.indicatorColor, ["text"], "accent")
+            onChanged: function(v) { settings.setChoice("indicatorColor", v, "accent") }
+          }
+
+          SettingChoice {
+            visible: settings.advanced && settings.dock.runningIndicator !== "none"
+            label: "Indicator side"
+            options: [{ value: "edge", label: "Screen edge" }, { value: "inner", label: "Inner side" }]
+            value: settings.dock.indicatorInner ? "inner" : "edge"
+            onChanged: function(v) { settings.setChoice("indicatorPosition", v, "edge") }
+          }
+
+          SettingChoice {
+            label: "Focused app"
+            description: "How the app you are using stands out."
+            options: [{ value: "subtle", label: "Subtle" }, { value: "indicator", label: "Mark" }, { value: "tile", label: "Tile" }, { value: "both", label: "Both" }]
+            value: settings.dock.focusHighlight
+            onChanged: function(v) { settings.setChoice("focusHighlight", v, "subtle") }
+          }
+        }
+
+        SettingsSection {
+          width: parent.width
+          page: "indicators"
+          visible: settings.page === "indicators"
+          title: "Notification badges"
+
+          DockToggle {
+            label: "Notification badges"
+            description: "Show unread notifications on each app's icon."
+            width: parent.width
+            stored: settings.dock.flag("notificationBadges", true)
+            onRequestWrite: function(v) { settings.dock.applySetting("notificationBadges", String(v)) }
+          }
+          DockToggle {
+            label: "Progress and app counts"
+            description: "Downloads and unread counts, for apps that report them."
+            width: parent.width
+            stored: settings.dock.flag("appProgress", true)
+            onRequestWrite: function(v) { settings.dock.applySetting("appProgress", String(v)) }
+          }
+
+          SettingChoice {
+            visible: settings.advanced && settings.dock.notificationBadges
+            label: "Badge style"
+            options: [{ value: "count", label: "Count" }, { value: "dot", label: "Dot" }]
+            value: settings.dock.badgeDot ? "dot" : "count"
+            onChanged: function(v) { settings.setChoice("badgeStyle", v, "count") }
+          }
+
+          SettingChoice {
+            visible: settings.advanced && settings.dock.notificationBadges
+            label: "Badge colour"
+            options: [{ value: "urgent", label: "Urgent" }, { value: "accent", label: "Accent" }]
+            value: settings.oneOf(settings.dock.config.badgeColor, ["accent"], "urgent")
+            onChanged: function(v) { settings.setChoice("badgeColor", v, "urgent") }
+          }
+        }
+
+        SettingsSection {
+          width: parent.width
+          page: "indicators"
+          visible: settings.page === "indicators"
+          title: "Name labels"
+
+          DockToggle {
+            label: "Show names on hover"
+            description: "Show an icon's name when the pointer is over it."
+            width: parent.width
+            stored: settings.dock.flag("tooltips", true)
+            onRequestWrite: function(v) { settings.dock.applySetting("tooltips", String(v)) }
+          }
+
+          SettingChoice {
+            visible: settings.advanced && settings.dock.flag("tooltips", true)
+            label: "Label size"
+            options: [{ value: "small", label: "Small" }, { value: "normal", label: "Normal" }, { value: "large", label: "Large" }]
+            value: settings.oneOf(settings.dock.config.labelSize, ["small", "large"], "normal")
+            onChanged: function(v) { settings.setChoice("labelSize", v, "normal") }
+          }
+
+          SettingChoice {
+            visible: settings.advanced && settings.dock.flag("tooltips", true)
+            label: "Label style"
+            options: [{ value: "pill", label: "Pill" }, { value: "plain", label: "Plain text" }]
+            value: settings.dock.labelPlain ? "plain" : "pill"
+            onChanged: function(v) { settings.setChoice("labelStyle", v, "pill") }
+          }
+        }
+
+        SettingsSection {
+          width: parent.width
+          page: "profiles"
+          visible: settings.page === "profiles"
+          title: "Profiles"
+          SettingChoice {
+            visible: settings.dock.profileNames.length > 0
+            label: "Use"
+            description: settings.dock.activeProfile === "" ? "The main dock is showing."
+              : "Showing " + settings.dock.activeProfile + ". Changes to apps and looks go to it."
+            options: [{ value: "", label: "Automatic" }].concat(settings.dock.profileNames.map(function(n) { return { value: n, label: n } }))
+            value: String(settings.dock.storedConfig.profile || "")
+            onChanged: function(v) { settings.dock.applySetting("profile", v === "" ? "null" : JSON.stringify(v)) }
+          }
+          SettingRow {
+            label: "New profile"
+            description: "Starts as a copy of this dock. A profile has its own apps and look; the other settings are shared."
+            DockButton {
+              iconText: "󰐕"
+              text: "Add…"
+              onClicked: { settings.close(); settings.dock.newProfilePrompt() }
+            }
+          }
+        }
+
+        Repeater {
+          model: settings.page === "profiles" ? settings.dock.profileNames : []
+          delegate: SettingsSection {
+            id: profile
+            required property string modelData
+            readonly property var info: settings.dock.profiles[modelData] || ({})
+            width: body.width
+            title: modelData
+            SettingRow {
+              label: "On monitors"
+              description: "Take over on these screens."
+              Row {
+                spacing: Style.spacing.xs
+                Repeater {
+                  model: (Quickshell.screens || []).map(function(sc) { return String(sc.name || "") })
+                  DockButton {
+                    required property string modelData
+                    text: modelData
+                    selected: settings.dock.ruleHas(profile.info.monitors, modelData)
+                    onClicked: settings.dock.toggleRule(profile.modelData, "monitors", profile.info.monitors, modelData)
+                  }
+                }
               }
             }
-
-            ButtonGroup {
-              options: [{ value: "edge", label: "Edge side" }, { value: "inner", label: "Inner side" }]
-              value: settings.dock.indicatorInner ? "inner" : "edge"
-              foreground: Commons.Color.popups.text
-              background: Commons.Color.popups.background
-              accent: Commons.Color.accent
-              onChanged: function(v) {
-                settings.dock.applySetting("indicatorPosition", v === "edge" ? "null" : JSON.stringify(String(v)))
+            SettingRow {
+              label: "On workspaces"
+              description: "A workspace wins over a monitor."
+              Row {
+                spacing: Style.space(3)
+                Repeater {
+                  model: ["1", "2", "3", "4", "5", "6", "7", "8", "9", "10"]
+                  DockButton {
+                    required property string modelData
+                    text: modelData
+                    selected: settings.dock.ruleHas(profile.info.workspaces, modelData)
+                    onClicked: settings.dock.toggleRule(profile.modelData, "workspaces", profile.info.workspaces, modelData)
+                  }
+                }
+              }
+            }
+            SettingRow {
+              label: "Delete profile"
+              description: "The main dock is not touched."
+              DockButton {
+                id: deleteProfile
+                property bool armed: false
+                iconText: "󰆴"
+                text: armed ? "Click again to delete" : "Delete"
+                onClicked: {
+                  if (!armed) { armed = true; disarmProfile.restart(); return }
+                  settings.dock.deleteProfile(profile.modelData)
+                }
+                Timer { id: disarmProfile; interval: 4000; onTriggered: deleteProfile.armed = false }
               }
             }
           }
+        }
 
-          Column {
-            width: settings.rowWidth
-            spacing: Style.spacing.sm
-
-            Text {
-              width: settings.rowWidth
-              text: "Focused app"
-              color: Commons.Color.popups.text
-              font.family: Style.font.resolvedFamily
-              font.pixelSize: Style.font.bodySmall
-            }
-
-            ButtonGroup {
-              options: [{ value: "subtle", label: "Subtle" }, { value: "indicator", label: "Mark" }, { value: "tile", label: "Tile" }, { value: "both", label: "Both" }]
-              value: settings.dock.focusHighlight
-              foreground: Commons.Color.popups.text
-              background: Commons.Color.popups.background
-              accent: Commons.Color.accent
-              onChanged: function(v) {
-                settings.dock.applySetting("focusHighlight", v === "subtle" ? "null" : JSON.stringify(String(v)))
-              }
-            }
-          }
-
-          Column {
-            width: settings.rowWidth
-            spacing: Style.spacing.sm
-            visible: settings.dock.notificationBadges
-
-            Text {
-              width: settings.rowWidth
-              text: "Notification badges"
-              color: Commons.Color.popups.text
-              font.family: Style.font.resolvedFamily
-              font.pixelSize: Style.font.bodySmall
-            }
-
-            ButtonGroup {
-              options: [{ value: "count", label: "Count" }, { value: "dot", label: "Dot" }]
-              value: settings.dock.badgeDot ? "dot" : "count"
-              foreground: Commons.Color.popups.text
-              background: Commons.Color.popups.background
-              accent: Commons.Color.accent
-              onChanged: function(v) {
-                settings.dock.applySetting("badgeStyle", v === "count" ? "null" : JSON.stringify(String(v)))
-              }
-            }
-
-            ButtonGroup {
-              options: [{ value: "urgent", label: "Urgent colour" }, { value: "accent", label: "Accent" }]
-              value: (String(settings.dock.config.badgeColor || "") || "urgent")
-              foreground: Commons.Color.popups.text
-              background: Commons.Color.popups.background
-              accent: Commons.Color.accent
-              onChanged: function(v) {
-                settings.dock.applySetting("badgeColor", v === "urgent" ? "null" : JSON.stringify(String(v)))
-              }
-            }
-          }
-
-          Column {
-            width: settings.rowWidth
-            spacing: Style.spacing.sm
-            visible: settings.dock.flag("tooltips", true)
-
-            Text {
-              width: settings.rowWidth
-              text: "Hover label"
-              color: Commons.Color.popups.text
-              font.family: Style.font.resolvedFamily
-              font.pixelSize: Style.font.bodySmall
-            }
-
-            ButtonGroup {
-              options: [{ value: "small", label: "Small" }, { value: "normal", label: "Normal" }, { value: "large", label: "Large" }]
-              value: (String(settings.dock.config.labelSize || "") || "normal")
-              foreground: Commons.Color.popups.text
-              background: Commons.Color.popups.background
-              accent: Commons.Color.accent
-              onChanged: function(v) {
-                settings.dock.applySetting("labelSize", v === "normal" ? "null" : JSON.stringify(String(v)))
-              }
-            }
-
-            ButtonGroup {
-              options: [{ value: "pill", label: "Pill" }, { value: "plain", label: "Plain text" }]
-              value: settings.dock.labelPlain ? "plain" : "pill"
-              foreground: Commons.Color.popups.text
-              background: Commons.Color.popups.background
-              accent: Commons.Color.accent
-              onChanged: function(v) {
-                settings.dock.applySetting("labelStyle", v === "pill" ? "null" : JSON.stringify(String(v)))
-              }
-            }
-          }
-      }
-
-      SettingsSection {
-        width: settings.contentWidth
-        title: "Taskbar sync"
+        SettingsSection {
+          width: parent.width
+          page: "taskbar"
+          visible: settings.page === "taskbar"
+          title: "Match the taskbar to the dock"
 
           DockToggle {
             id: opacitySyncToggle
-            width: settings.rowWidth
-            label: "Sync taskbar opacity"
-            description: "Make the taskbar's background as opaque as the dock's."
+            label: "Sync look"
+            description: "Give the taskbar the dock's glass, colours and opacity."
+            width: parent.width
             stored: settings.dock.flag("matchBarOpacity", false)
-            foreground: Commons.Color.popups.text
-            accent: Commons.Color.accent
-            onRequestWrite: function(v) {
-              settings.requestBarSync("matchbar-opacity", v ? "true" : "false", opacitySyncToggle)
-            }
+            onRequestWrite: function(v) { settings.requestBarSync("matchbar-opacity", v ? "true" : "false", opacitySyncToggle) }
           }
 
           DockToggle {
             id: cornersSyncToggle
-            width: settings.rowWidth
-            label: "Sync taskbar corners"
-            description: "Give the taskbar the dock's corner shape (rounded, square or pill)."
+            label: "Sync corners"
+            description: "Give the taskbar the dock's corner shape."
+            width: parent.width
             stored: settings.dock.flag("matchBarCorners", false)
-            foreground: Commons.Color.popups.text
-            accent: Commons.Color.accent
-            onRequestWrite: function(v) {
-              settings.requestBarSync("matchbar-corners", v ? "true" : "false", cornersSyncToggle)
-            }
+            onRequestWrite: function(v) { settings.requestBarSync("matchbar-corners", v ? "true" : "false", cornersSyncToggle) }
           }
 
           DockToggle {
             id: glowSyncToggle
-            width: settings.rowWidth
-            label: "Sync taskbar glow"
+            label: "Sync glow"
             description: "Give the taskbar the dock's border glow."
+            width: parent.width
             stored: settings.dock.flag("matchBarGlow", false)
-            foreground: Commons.Color.popups.text
-            accent: Commons.Color.accent
-            onRequestWrite: function(v) {
-              settings.requestBarSync("matchbar-glow", v ? "true" : "false", glowSyncToggle)
+            onRequestWrite: function(v) { settings.requestBarSync("matchbar-glow", v ? "true" : "false", glowSyncToggle) }
+          }
+        }
+
+        SettingsSection {
+          width: parent.width
+          page: "about"
+          visible: settings.page === "about"
+          title: "Animated Dock"
+
+          SettingRow {
+            label: "Version"
+            Text {
+              text: settings.dock.version
+              color: Util.alpha(Commons.Color.popups.text, 0.75)
+              font.family: Style.font.resolvedFamily
+              font.pixelSize: Style.font.bodySmall
             }
           }
-      }
 
-      SettingsSection {
-        width: settings.contentWidth
-        title: "Defaults"
-
-          // Two clicks, so one stray click can't wipe a tuned dock. Pinned items
-
-          // and the taskbar-sync choices are kept (see the configurator's reset).
-
-          Button {
-            id: resetButton
-            property bool armed: false
-            width: settings.rowWidth
-            iconText: "󰑓"
-            text: armed ? "Click again to reset every setting" : "Reset to defaults"
-            foreground: armed ? Commons.Color.urgent : Commons.Color.popups.text
-            accent: Commons.Color.accent
-            onClicked: {
-              if (!armed) { armed = true; disarm.restart(); return }
-              armed = false
-              Util.execDetached(settings.dock.configCmd + " reset")
-            }
-            Timer { id: disarm; interval: 4000; onTriggered: resetButton.armed = false }
-          }
-      }
-
-      SettingsSection {
-        width: settings.contentWidth
-        title: "Support"
-
-          Button {
-            width: settings.rowWidth
-            iconText: "☕"
-            text: "Support me on Ko-fi"
-            foreground: Commons.Color.popups.text
-            accent: Commons.Color.accent
-            onClicked: {
-              settings.close()
-              Util.execDetached("xdg-open https://ko-fi.com/davedes")
+          SettingRow {
+            label: "Support the project"
+            description: "Buy the developer a coffee on Ko-fi."
+            KofiButton {
+              onClicked: {
+                settings.close()
+                Util.execDetached("xdg-open https://ko-fi.com/davedes")
+              }
             }
           }
-      }
+        }
 
+        SettingsSection {
+          width: parent.width
+          page: "about"
+          visible: settings.page === "about"
+          title: "Defaults"
+
+          SettingRow {
+            label: "Welcome tour"
+            description: "Pick a position, a look and your apps again."
+            DockButton {
+              iconText: "󰋼"
+              text: "Open"
+              onClicked: { settings.close(); settings.dock.openWelcome() }
+            }
+          }
+          SettingRow {
+            label: "Reset to defaults"
+            description: "Your pinned items and taskbar sync choices are kept."
+            // Two clicks, so one stray click can't wipe a tuned dock.
+            DockButton {
+              id: resetButton
+              property bool armed: false
+              iconText: "󰑓"
+              text: armed ? "Click again to reset" : "Reset"
+              onClicked: {
+                if (!armed) { armed = true; disarm.restart(); return }
+                armed = false
+                settings.dock.resetSettings()
+              }
+              Timer { id: disarm; interval: 4000; onTriggered: resetButton.armed = false }
+            }
+          }
+        }
+
+        DockButton {
+          visible: ["background", "icons", "hiding", "apps", "indicators"].indexOf(settings.page) >= 0
+          anchors.horizontalCenter: parent.horizontalCenter
+          iconText: settings.advanced ? "󰅃" : "󰅀"
+          text: settings.advanced ? "Show fewer options" : "Show advanced options"
+          onClicked: settings.setAdvanced(!settings.advanced)
+        }
+      }
     }
-  }
+
+    // "Style changed · Undo", for a few seconds after a sweeping change.
+    Rectangle {
+      id: toast
+      readonly property bool shown: settings.dock.undoState !== null
+      property string label: ""
+      onShownChanged: if (shown) label = settings.dock.undoState.label
+      x: scroll.x + Math.round((header.width - width) / 2)
+      y: panel.card.height - (shown ? height + Style.space(18) : 0)
+      width: toastRow.implicitWidth + Style.space(16)
+      height: toastRow.implicitHeight + Style.space(12)
+      radius: Style.cornerRadius > 0 ? Style.space(10) : 0
+      color: Qt.tint(Commons.Color.popups.background, Util.alpha(Commons.Color.popups.text, 0.14))
+      border.width: 1
+      border.color: Util.alpha(Commons.Color.popups.text, 0.2)
+      visible: opacity > 0
+      opacity: shown ? 1 : 0
+      Behavior on opacity { NumberAnimation { duration: Style.duration(160) } }
+      Behavior on y { NumberAnimation { duration: Style.duration(220); easing.type: Easing.OutBack; easing.overshoot: settings.dock.motionBounce } }
+      Row {
+        id: toastRow
+        anchors.centerIn: parent
+        leftPadding: Style.space(8)
+        spacing: Style.spacing.lg
+        Text {
+          anchors.verticalCenter: parent.verticalCenter
+          text: toast.label
+          color: Commons.Color.popups.text
+          font.family: Style.font.resolvedFamily
+          font.pixelSize: Style.font.bodySmall
+        }
+        DockButton { iconText: "󰕌"; text: "Undo"; onClicked: settings.dock.undo() }
+      }
+    }
 
     // Confirmation overlay for the one-time taskbar-sync install. Shown above
-    // the scrolling body when the user first turns on a "Sync taskbar ..."
+    // everything else when the user first turns on a "Sync taskbar ..."
     // toggle; Yes runs the pending command (which records consent), No snaps
     // the toggle back. `visible: false` when closed, so it never blocks wheel
     // events on the ScrollView underneath.
@@ -1397,11 +1598,11 @@ PopupWindow {
       visible: settings.barSyncPrompt
       enabled: settings.barSyncPrompt
       color: Util.alpha(Commons.Color.popups.background, 1.0)
-      radius: settings.lockRadius
+      radius: panel.radius
 
       Column {
         anchors.centerIn: parent
-        width: settings.contentWidth - Style.space(40)
+        width: Math.min(parent.width - Style.space(80), Style.space(420))
         spacing: Style.spacing.md
 
         Text {
@@ -1427,19 +1628,15 @@ PopupWindow {
           width: parent.width
           spacing: Style.spacing.md
 
-          Button {
+          DockButton {
             width: (parent.width - Style.spacing.md) / 2
             text: "Cancel"
-            foreground: Commons.Color.popups.text
-            accent: Commons.Color.accent
             onClicked: settings.cancelBarSync()
           }
 
-          Button {
+          DockButton {
             width: (parent.width - Style.spacing.md) / 2
             text: "Enable"
-            foreground: Commons.Color.popups.text
-            accent: Commons.Color.accent
             onClicked: settings.confirmBarSync()
           }
         }
