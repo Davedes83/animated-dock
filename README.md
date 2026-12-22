@@ -1,6 +1,6 @@
 <a href='https://ko-fi.com/O3N726LJT4' target='_blank'><img height='36' style='border:0px;height:36px;' src='https://storage.ko-fi.com/cdn/kofi5.png?v=6' border='0' alt='Buy Me a Coffee at ko-fi.com' /></a>
 
-<img width="1600" height="1300" alt="Animated Dock: the dock, its settings window, app grid, right-click menu and a folder" src="preview.png" />
+<img width="1600" height="1300" alt="Animated Dock: the dock and matching taskbar, its settings window, app grid, right-click menu and a folder" src="preview.png" />
 Like the plugin? ♥️ it on the Omarchy Marketplace to help others find it.
 
 # Animated Dock
@@ -58,8 +58,8 @@ uses — pick the curve from the settings window. From there it adds:
   processor time at rest (see [Performance](#performance))
 - **Follows reduced motion**: with Omarchy's animations off (or a
   software-rendered session) the dock stops animating too
-- **Taskbar sync**: mirror the dock's opacity, corner shape and border glow onto the
-  Omarchy taskbar
+- **Taskbar sync**: give the Omarchy taskbar the dock's look, including its glass,
+  colours, opacity, corner shape and border glow
 
 Videos:
 
@@ -73,6 +73,11 @@ https://youtu.be/fYIZ8h-PBu8?si=ceX1hQusIalt-ys2
 **The dock**
 
 <img alt="The dock along the bottom edge" src="screenshots/dock.png" />
+
+**Taskbar sync** — the taskbar takes on the dock's glass, corners and glow;
+turn it on in **Settings → Taskbar**
+
+<img alt="The taskbar matching the dock, with the Taskbar settings between them" src="screenshots/taskbar-sync.png" />
 
 **Right-click menu** — the app's name and status, then its actions
 
