@@ -1,4 +1,5 @@
 import QtQuick
+import Quickshell.Io
 import Quickshell.Widgets
 import qs.Commons
 import qs.Commons as Commons
@@ -10,6 +11,54 @@ Item {
 
   property var player: null
   readonly property bool playing: player !== null && player.isPlaying === true
+
+  // The player's artwork address is never given to an Image: that would
+  // download and decode it, at whatever size it is, inside the shell.
+  // bin/omarchy-dock-art does it in a process of its own, within limits, and
+  // hands back a small PNG.
+  readonly property string artUrl: player ? String(player.trackArtUrl || "") : ""
+  property string artData: ""
+  // What artData was made from. Kept while the preview is closed, so opening
+  // it again on the same track downloads nothing.
+  property string artFrom: ""
+
+  onArtUrlChanged: loadArt()
+  Component.onCompleted: loadArt()
+
+  function loadArt() {
+    var wanted = /^(file|https):\/\//.test(artUrl)
+    // A player may write each track's cover to the same file, so only a web
+    // address is taken to mean the same picture.
+    if (wanted && artUrl === artFrom && /^https:/.test(artUrl)) return
+    if (artProc.running) {
+      // Stopped for the new address; onExited comes back here for it.
+      artProc.again = true
+      artProc.running = false
+      return
+    }
+    if (!wanted) return
+    artData = ""
+    artFrom = ""
+    artProc.url = artUrl
+    artProc.command = [String(Qt.resolvedUrl("bin/omarchy-dock-art")).replace(/^file:\/\//, ""), artUrl]
+    artProc.running = true
+  }
+
+  Process {
+    id: artProc
+    property string url: ""
+    property bool again: false
+    stdout: StdioCollector { id: artOut }
+    onExited: function(code) {
+      if (again) {
+        again = false
+        Qt.callLater(bar.loadArt)
+      } else if (code === 0 && artOut.text !== "") {
+        bar.artData = "data:image/png;base64," + artOut.text
+        bar.artFrom = url
+      }
+    }
+  }
 
   implicitHeight: Style.space(44)
 
@@ -38,9 +87,7 @@ Item {
     Image {
       id: art
       anchors.fill: parent
-      readonly property string url: bar.player ? String(bar.player.trackArtUrl || "") : ""
-      source: /^(file|https):\/\//.test(url) ? url : ""
-      sourceSize.width: 96
+      source: bar.artUrl !== "" && bar.artUrl === bar.artFrom ? bar.artData : ""
       fillMode: Image.PreserveAspectCrop
       asynchronous: true
     }

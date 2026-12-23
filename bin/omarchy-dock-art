@@ -1,0 +1,93 @@
+#!/bin/bash
+#
+# Turns a media player's artwork address into a small PNG, printed as base64.
+#
+# The address comes from whatever is playing, so neither its size nor its
+# contents can be trusted. Loading it in an Image would download and decode it
+# inside the shell, which the whole desktop runs in. This does both out here
+# instead, with hard limits, and the shell only ever sees the thumbnail.
+#
+# Usage: omarchy-dock-art <https://... | file:///...>
+#
+# Prints nothing and exits non-zero for anything it will not or cannot read.
+
+set -uo pipefail
+
+MAX_BYTES=$((8 * 1024 * 1024))
+MAX_SECONDS=10
+MAX_EDGE=8192
+SIZE=96
+
+url=${1:-}
+work=""
+child=""
+
+cleanup() {
+  [[ -n $child ]] && kill "$child" 2>/dev/null
+  [[ -n $work ]] && rm -rf -- "$work"
+}
+trap cleanup EXIT
+trap 'exit 143' TERM INT HUP
+
+# In the background and waited for, so that being stopped takes effect at once
+# rather than when the command finishes.
+bounded() {
+  timeout -k 1 "$MAX_SECONDS" "$@" &
+  child=$!
+  wait "$child"
+  local status=$?
+  child=""
+  return "$status"
+}
+
+work=$(mktemp -d "${XDG_RUNTIME_DIR:-/tmp}/omarchy-dock-art.XXXXXX") || exit 1
+raw="$work/raw"
+
+case "$url" in
+  https://*)
+    # The file size limit also holds when the server gives no length, or the
+    # wrong one, whatever the version of curl.
+    (
+      ulimit -f $((MAX_BYTES / 1024))
+      exec curl -q -fsSL --globoff --proto '=https' --proto-redir '=https' \
+        --max-redirs 5 --max-time "$MAX_SECONDS" --max-filesize "$MAX_BYTES" \
+        -o "$raw" -- "$url"
+    ) 2>/dev/null &
+    child=$!
+    wait "$child" || exit 1
+    child=""
+    ;;
+  file:///*)
+    path=${url#file://}
+    path=${path//\\/\\\\}
+    printf -v path '%b' "${path//%/\\x}"
+    # A regular file only: a pipe or a device might never end.
+    [[ -f $path && -r $path ]] || exit 1
+    bounded head -c $((MAX_BYTES + 1)) -- "$path" >"$raw" || exit 1
+    ;;
+  *) exit 1 ;;
+esac
+
+bytes=$(stat -c %s -- "$raw" 2>/dev/null) || exit 1
+((bytes > 0 && bytes <= MAX_BYTES)) || exit 1
+
+# Named outright, so ImageMagick never picks a format that runs or fetches
+# something else (SVG, MVG, PDF...).
+magic=$(head -c 12 -- "$raw" | od -An -tx1 | tr -d ' \n')
+case "$magic" in
+  ffd8ff*) format=jpeg ;;
+  89504e470d0a1a0a*) format=png ;;
+  474946383[79]61*) format=gif ;;
+  52494646????????57454250*) format=webp ;;
+  *) exit 1 ;;
+esac
+
+# A small file can still unpack to an enormous picture.
+bounded magick -limit width "$MAX_EDGE" -limit height "$MAX_EDGE" \
+  -limit memory 256MiB -limit map 256MiB -limit disk 0 -limit thread 1 \
+  -define jpeg:size=$((SIZE * 2))x$((SIZE * 2)) "$format:${raw}[0]" \
+  -auto-orient -thumbnail "${SIZE}x${SIZE}^" -gravity center \
+  -extent "${SIZE}x${SIZE}" -background none -depth 8 "png:$work/art" \
+  2>/dev/null || exit 1
+
+base64 -w 0 -- "$work/art"
