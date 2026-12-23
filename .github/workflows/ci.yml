@@ -18,23 +18,35 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y -qq shellcheck
           shellcheck --version
-          shellcheck -S warning install.sh uninstall.sh bin/omarchy-dock-config tests/config-test.sh
+          shellcheck -S warning install.sh uninstall.sh bin/omarchy-dock-config bin/omarchy-dock-art tests/config-test.sh tests/art-test.sh
 
       - name: Bash syntax
         run: |
-          for f in install.sh uninstall.sh bin/omarchy-dock-config tests/config-test.sh; do
+          for f in install.sh uninstall.sh bin/omarchy-dock-config bin/omarchy-dock-art tests/config-test.sh tests/art-test.sh; do
             bash -n "$f" && echo "ok  $f"
           done
 
       - name: Formatter check (shfmt)
         run: |
           sudo apt-get install -y -qq shfmt
-          shfmt -d -i 2 -ci install.sh uninstall.sh bin/omarchy-dock-config tests/config-test.sh
+          shfmt -d -i 2 -ci install.sh uninstall.sh bin/omarchy-dock-config bin/omarchy-dock-art tests/config-test.sh tests/art-test.sh
 
       - name: Configurator tests
         run: |
           sudo apt-get install -y -qq jq
           ./tests/config-test.sh
+
+      - name: Artwork limits
+        run: |
+          sudo apt-get install -y -qq imagemagick curl openssl python3
+          ./tests/art-test.sh
+
+      - name: The shell never loads a player's artwork address itself
+        run: |
+          if grep -nE 'source:.*(trackArtUrl|artUrl)' *.qml | grep -v 'bar.artData'; then
+            echo "artwork must go through bin/omarchy-dock-art"
+            exit 1
+          fi
 
   config:
     name: JSON and manifest

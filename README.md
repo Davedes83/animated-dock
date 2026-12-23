@@ -106,6 +106,9 @@ turn it on in **Settings → Taskbar**
 - `flock` (util-linux) — serialises the configurator's writes to shell.json
 - `python3` — only if you turn on a taskbar-sync setting, which patches your own
   copy of the taskbar (see [Sync taskbar styling](#sync-taskbar-styling--automatic-setup))
+- `curl` and ImageMagick — album art in the media controls; Omarchy ships both. Art is
+  fetched and shrunk outside the shell, up to 8 MiB and 10 seconds; anything
+  over that shows a music note instead
 
 ## Install
 
