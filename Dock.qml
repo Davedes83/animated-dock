@@ -402,6 +402,10 @@ Item {
   }
 
   readonly property bool autohide: flag("autohide", true)
+  // Claim the dock's edge in the compositor while it is always visible, so
+  // tiled and maximized windows stop clear of the card instead of sitting
+  // underneath it. An auto-hidden dock reserves nothing while parked.
+  readonly property bool reserveSpace: flag("reserveSpace", true)
   readonly property bool dodge: flag("dodge", true)
   // Edge-pressure reveal: with `pressure` on, the reveal delay collapses to
   // zero so merely brushing the edge snaps the dock out — dash2dock's
@@ -2024,6 +2028,14 @@ Item {
   readonly property int windowWidth: vertical ? windowCross : windowMainCapped
   readonly property int windowHeight: vertical ? windowMainCapped : windowCross
 
+  // Space the compositor reserves for an always-visible dock: from the screen
+  // edge up to the card's inner face (edge gap + card). The rest of the layer
+  // surface — the transient label band and glow/shadow room — is deliberately
+  // left out, so windows only leave room for the dock itself.
+  readonly property int reservedEdge: (reserveSpace && !autohide)
+    ? edgeGap + cardCross
+    : 0
+
   // Where along the cross axis, in window coordinates, the card's edge
   // strip and the card itself begin. Pillars against the first edge sit at
   // the top/left as usual; pillars against the last edge are pinned to the
@@ -3050,7 +3062,7 @@ Item {
       visible: root.active && root.screenAllowed(screenName)
       color: "transparent"
       exclusionMode: ExclusionMode.Normal
-      exclusiveZone: 0
+      exclusiveZone: dockWindow.shown ? root.reservedEdge : 0
       WlrLayershell.namespace: "omarchy-animated-dock"
       WlrLayershell.layer: WlrLayer.Overlay
       readonly property bool keyed: root.keyNav && onTarget

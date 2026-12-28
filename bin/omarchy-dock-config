@@ -29,7 +29,7 @@ KNOWN_KEYS=(
   cornerShape dodge edge edgeGap fullWidth gaussianZoom glyphColor glyphScale
   hideDelay hotspotFullWidth hotspotHeight iconOpacity iconSize intellihide labels magnify
   matchBarCorners matchBarGlow matchBarOpacity monochrome padding pressure
-  revealDelay runningIndicator showRunning showWhenEmpty spacing tileInset
+  reserveSpace revealDelay runningIndicator showRunning showWhenEmpty spacing tileInset
   themedIcons tileOpacity tileRadius tiles tintIcons tintRunning tooltips zoom zoomRaise
   attention fitToScreen hoverPreviews isolate launchFeedback monitors notificationBadges previews
   animateIcons badgeColor badgeStyle focusHighlight indicatorColor indicatorPosition
@@ -108,6 +108,7 @@ declare -A KEY_DESC=(
   [monochrome]="Force all icons to monochrome"
   [padding]="Inner padding around icons (theme spaces)"
   [pressure]="Edge-pressure reveal (zero delay)"
+  [reserveSpace]="Reserve screen space so windows stop clear of an always-visible dock (needs autohide off)"
   [revealDelay]="Delay before revealing in ms"
   [runningIndicator]="Running indicator style: dot, line, none"
   [showRunning]="Show running apps section"
