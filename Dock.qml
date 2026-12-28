@@ -1035,8 +1035,26 @@ Item {
     var merged = now.slice()
     for (var j = 0; j < leaving.length; j++)
       merged.splice(Math.min(leaving[j].index, merged.length), 0, leaving[j].item)
+    root.dropFishCells(prev, merged)
     root.shownExtras = merged
     if (leaving.length > 0) leaveTimer.restart()
+  }
+
+  // The easing state is by index: take out the cells of icons that are gone,
+  // so the ones after them glide on from where they are drawn.
+  function dropFishCells(prev, next) {
+    var start = shownItems.length + 1   // past the divider
+    if (!showRunning || prev.length === 0 || fishPosCur.length !== start + prev.length) return
+    var keep = next.map(root.extrasKey)
+    function kept(v, i) {
+      if (i < start - 1) return true
+      if (i === start - 1) return next.length > 0
+      return keep.indexOf(root.extrasKey(prev[i - start])) >= 0
+    }
+    fishScaleCur = fishScaleCur.filter(kept)
+    fishPosCur = fishPosCur.filter(kept)
+    fishScaleVel = fishScaleVel.filter(kept)
+    fishPosVel = fishPosVel.filter(kept)
   }
 
   Timer {
@@ -2014,12 +2032,12 @@ Item {
   readonly property int windowCross: labelBand + cardCross + edgeGap + glowCrossExtra
   // Glow room rides along on the main axis too (whichever flanks need it).
   readonly property int windowMain: cardMain + (labels && !vertical ? Style.space(240) : 0) + glowMainExtra
-  // A layer surface longer than its output is never useful (the extra is
-  // off-screen) and invites the compositor to misplace it, so the main axis
-  // stops at the shortest monitor. Only the click-through label slack is
-  // ever trimmed by this — fitToScreen keeps the card itself inside.
+  // The surface always spans the shortest monitor, whatever the card's length:
+  // resizing it with the card makes the compositor re-centre it a frame before
+  // the dock repaints, which throws the whole dock sideways as an icon comes
+  // or goes. The length around the card is click-through (see `mask`).
   readonly property int windowMainCapped: availableMain > 0
-    ? Math.min(windowMain, Math.max(cardMain, availableMain))
+    ? Math.max(cardMain, availableMain)
     : windowMain
   readonly property int windowWidth: vertical ? windowCross : windowMainCapped
   readonly property int windowHeight: vertical ? windowMainCapped : windowCross
@@ -2063,7 +2081,7 @@ Item {
   // given length, per `align`.
   function cardMainOffset(winLen, cardLen) {
     if (align === "start") return 0
-    if (align === "end") return Math.max(0, winLen - cardLen)
+    if (align === "end") return winLen - cardLen
     return Math.round((winLen - cardLen) / 2)
   }
 
@@ -3083,6 +3101,11 @@ Item {
       readonly property int cardOffset: root.fullWidth
         ? Math.round((winMain - cardLen) / 2)
         : root.cardMainOffset(winMain, cardLen)
+      // Where a card of length `len` sits in the hit area while it animates.
+      // Placed in the window and rounded once, or an odd length lands 1px off.
+      function cardShift(len) {
+        return root.fullWidth ? 0 : root.cardMainOffset(winMain, len) - cardOffset
+      }
 
       // On-screen card size for this window. The cross size is fixed by the
       // slot; the card reflows along the edge as the fisheye lens slides.
@@ -3228,8 +3251,8 @@ Item {
           id: glowLayers
           visible: root.glowEnabled && dockWindow.shown
           z: -1
-          x: (root.vertical && root.edgeFirst) ? root.edgeGap : 0
-          y: (!root.vertical && root.edgeFirst) ? root.edgeGap : 0
+          x: card.x
+          y: card.y
           width: dockWindow.cardW
           height: dockWindow.cardH
           Behavior on width {
@@ -3274,9 +3297,12 @@ Item {
         BorderSurface {
           id: card
           // Inside the hit area the card sits away from the edge strip:
-          // after it on left/top, before it on right/bottom.
-          x: (root.vertical && root.edgeFirst) ? root.edgeGap : 0
-          y: (!root.vertical && root.edgeFirst) ? root.edgeGap : 0
+          // after it on left/top, before it on right/bottom. Along the edge
+          // it keeps its alignment while its length animates.
+          x: root.vertical ? (root.edgeFirst ? root.edgeGap : 0)
+            : dockWindow.cardShift(width)
+          y: !root.vertical ? (root.edgeFirst ? root.edgeGap : 0)
+            : dockWindow.cardShift(height)
           width: dockWindow.cardW
           height: dockWindow.cardH
           // The card length animates with the lens so the grown row is
@@ -3347,6 +3373,13 @@ Item {
             anchors.centerIn: parent
             width:  root.vertical ? root.slot : root.contentLength
             height: root.vertical ? root.contentLength : root.slot
+            // In step with the card, so the icons glide along with its edges.
+            Behavior on width {
+              NumberAnimation { duration: root.tuning ? 0 : root.animMs; easing.type: Easing.OutBack; easing.overshoot: root.motionBounce }
+            }
+            Behavior on height {
+              NumberAnimation { duration: root.tuning ? 0 : root.animMs; easing.type: Easing.OutBack; easing.overshoot: root.motionBounce }
+            }
 
             Repeater {
               model: root.displayItems
