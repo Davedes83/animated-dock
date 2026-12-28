@@ -1020,6 +1020,21 @@ PanelWindow {
         SettingsSection {
           width: parent.width
           page: "position"
+          visible: settings.page === "position" && !settings.dock.flag("autohide", true)
+          title: "Windows"
+
+          DockToggle {
+            label: "Reserve screen space"
+            description: "Keep tiled and maximized windows clear of the dock."
+            width: parent.width
+            stored: settings.dock.flag("reserveSpace", true)
+            onRequestWrite: function(v) { settings.dock.applySetting("reserveSpace", String(v)) }
+          }
+        }
+
+        SettingsSection {
+          width: parent.width
+          page: "position"
           visible: settings.page === "position" && ((Quickshell.screens || []).length > 1 || settings.dock.monitorsSetting !== undefined)
           title: "Monitors"
 

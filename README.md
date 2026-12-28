@@ -16,6 +16,8 @@ uses — pick the curve from the settings window. From there it adds:
 - **Smart hide**: a pressure-reveal hotspot, optional intelli-hide (the dock
   stays up until a window covers it), and it stays out of the way of
   fullscreen games and videos
+- **Reserves screen space**: an always-visible dock keeps tiled and maximized
+  windows clear of it (toggle off to let windows sit underneath)
 - **Window controls**: scroll to cycle an app's windows, click to minimize / focus /
   launch, middle-click (or Ctrl-click) for a new window
 - **Running indicators**, a running-apps section, and per-app window counts —
@@ -194,6 +196,7 @@ Settings on the plugin entry:
 | `glowAmount` | Glow strength, 0–1 (default 0.5) |
 | `glowFocus` | How the halo is weighted: `"full"` (default) all round, `"bottom"` pushed toward the docked edge, or `"top"` the other way |
 | `autohide` | `false` keeps the dock always visible (default true) |
+| `reserveSpace` | Keep tiled and maximized windows clear of an always-visible dock by reserving its edge in the compositor (default true; no effect while `autohide` is on) |
 | `dodge` | Don't reveal the dock over a fullscreen window — a game or video — when the edge is brushed (default true; a maximized window doesn't count, and IPC `show` still works) |
 | `intellihide` | Keep the dock up on the monitor in use until a window covers it, then slide it away; the edge still reveals it (default false; needs `autohide`) |
 | `pressure` | Reveal delay collapses to zero on the edge hotspot (default true) |

@@ -221,6 +221,8 @@ check "set accepts booleans" "true" "$(
 )"
 cfg set iconSize null >/dev/null
 check "set null removes the key" "null" "$(field '.iconSize')"
+cfg set reserveSpace false >/dev/null
+check "set writes reserveSpace" "false" "$(field '.reserveSpace')"
 check "a refused key is not written" "null" "$(field '.icnoSize')"
 
 sandbox "$BASE"
@@ -466,7 +468,7 @@ help_lists_keys() {
   out=$("$CONFIG" --help)
   for k in animation autohide backgroundOpacity border cornerShape edge edgeGap \
     fullWidth gaussianZoom glyphScale hoverPreviews iconSize labels magnify monochrome \
-    runningIndicator showWhenEmpty spacing themedIcons tiles tooltips zoom zoomRaise; do
+    reserveSpace runningIndicator showWhenEmpty spacing themedIcons tiles tooltips zoom zoomRaise; do
     grep -qw -- "$k" <<<"$out" || missing=1
   done
   [[ $missing == 0 ]] && echo yes
